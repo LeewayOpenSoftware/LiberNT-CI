@@ -21,7 +21,7 @@
 #define REACTOS_DEFAULT_STR_COMPANY_NAME    "Leeway Open Software"
 #define REACTOS_DEFAULT_STR_DESCRIPTION     "Orosi Core Component"
 #define REACTOS_DEFAULT_STR_INTERNAL_NAME   ""
-#define REACTOS_DEFAULT_STR_LEGAL_COPYRIGHT "(C) Leeway Open Software. Based on ReactOS (C) 1996-" COPYRIGHT_YEAR "."
+#define REACTOS_DEFAULT_STR_LEGAL_COPYRIGHT "Copyright (C) " COPYRIGHT_YEAR " Leeway Open Software. Based on ReactOS."
 #define REACTOS_DEFAULT_STR_PRODUCT_NAME    "Orosi"
 
 /* Set defaults for everything, unless overridden */
