@@ -148,6 +148,7 @@ extern void func_MappedImageRename(void);
 extern void func_MappedReadAfterWrite(void);
 extern void func_MuiResources(void);
 extern void func_MultiByteToWideChar(void);
+extern void func_OverlappedFileEvent(void);
 extern void func_NamedPipeClientComputerName(void);
 extern void func_NamedPipeFsctl(void);
 extern void func_NlsStringApis(void);
@@ -389,6 +390,7 @@ const struct test winetest_testlist[] =
     { "MappedReadAfterWrite",        func_MappedReadAfterWrite },
     { "MuiResources",                func_MuiResources },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
+    { "OverlappedFileEvent",         func_OverlappedFileEvent },
     { "NamedPipeClientComputerName", func_NamedPipeClientComputerName },
     { "NamedPipeFsctl",              func_NamedPipeFsctl },
     { "NlsStringApis",               func_NlsStringApis },

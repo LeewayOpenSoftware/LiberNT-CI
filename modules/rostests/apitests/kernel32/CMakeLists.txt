@@ -156,6 +156,7 @@ list(APPEND SOURCE
     MappedReadAfterWrite.c
     MuiResources.c
     MultiByteToWideChar.c
+    OverlappedFileEvent.c
     NamedPipeClientComputerName.c
     NamedPipeFsctl.c
     NlsStringApis.c

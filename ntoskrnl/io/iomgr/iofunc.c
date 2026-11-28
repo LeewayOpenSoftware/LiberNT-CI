@@ -3268,13 +3268,11 @@ NtQueryInformationFile(IN HANDLE FileHandle,
     }
     else
     {
-        /* Free the event if we had one */
-        if (LocalEvent)
-        {
-            /* Clear it in the IRP for completion */
-            Irp->UserEvent = NULL;
-            ExFreePoolWithTag(Event, TAG_IO);
-        }
+        /*
+         * Keep our own event in the IRP for completion: a query on an
+         * asynchronous file leaves the file's event cleared, as on Windows,
+         * so a caller waiting on the handle still waits for its own I/O.
+         */
 
         /* Set the caller IOSB */
         Irp->UserIosb = IoStatusBlock;
@@ -3289,6 +3287,9 @@ NtQueryInformationFile(IN HANDLE FileHandle,
                            (PVOID*)&FileObject,
                            &NormalContext);
         KeLowerIrql(OldIrql);
+
+        /* The completion signalled our event; it is no longer needed */
+        if (LocalEvent) ExFreePoolWithTag(Event, TAG_IO);
 
         /* Release the file object if we had locked it*/
         if (!LocalEvent) IopUnlockFileObject(FileObject);
