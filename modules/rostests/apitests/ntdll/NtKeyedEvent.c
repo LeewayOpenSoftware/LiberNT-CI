@@ -295,10 +295,74 @@ Test_AlertableWaitTakesUserApc(VOID)
     NtClose(Waiter.KeyedEvent);
 }
 
+#define RACE_ROUNDS 20000
+
+typedef struct _KEYED_RACER
+{
+    HANDLE KeyedEvent;
+    LONG Successes;
+} KEYED_RACER, *PKEYED_RACER;
+
+static DWORD WINAPI
+ShortWaiterThread(PVOID Context)
+{
+    PKEYED_RACER Racer = Context;
+    LARGE_INTEGER Timeout;
+    ULONG i;
+
+    for (i = 0; i < RACE_ROUNDS; i++)
+    {
+        Timeout.QuadPart = -1000LL;
+        if (NtWaitForKeyedEvent(Racer->KeyedEvent, TEST_KEY, FALSE, &Timeout) == STATUS_SUCCESS)
+            Racer->Successes++;
+    }
+    return 0;
+}
+
+/* Every release that reports success must be matched by a wait that reports success */
+static VOID
+Test_ShortTimeoutsLoseNoRelease(VOID)
+{
+    KEYED_RACER Racer = { NULL, 0 };
+    LARGE_INTEGER Timeout;
+    LONG Released = 0;
+    HANDLE Thread;
+    NTSTATUS Status;
+    ULONG i;
+
+    Status = NtCreateKeyedEvent(&Racer.KeyedEvent, KEYEDEVENT_ALL_ACCESS, NULL, 0);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Thread = CreateThread(NULL, 0, ShortWaiterThread, &Racer, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    if (!Thread)
+    {
+        NtClose(Racer.KeyedEvent);
+        return;
+    }
+
+    for (i = 0; i < RACE_ROUNDS; i++)
+    {
+        Timeout.QuadPart = -1000LL;
+        if (NtReleaseKeyedEvent(Racer.KeyedEvent, TEST_KEY, FALSE, &Timeout) == STATUS_SUCCESS)
+            Released++;
+    }
+
+    ok(WaitForSingleObject(Thread, 60000) == WAIT_OBJECT_0, "The waiter did not finish\n");
+    ok(Released == Racer.Successes, "%ld releases succeeded but %ld waits did\n", Released, Racer.Successes);
+    trace("%ld handoffs in %u rounds\n", Released, RACE_ROUNDS);
+
+    CloseHandle(Thread);
+    NtClose(Racer.KeyedEvent);
+}
+
 START_TEST(NtKeyedEvent)
 {
     Test_TimedOutReleaseIsForgotten();
     Test_TimedOutWaitLeavesOtherWaiter();
     Test_AlertableWaitTakesUserApc();
     Test_TerminatedWaiterIsForgotten();
+    Test_ShortTimeoutsLoseNoRelease();
 }

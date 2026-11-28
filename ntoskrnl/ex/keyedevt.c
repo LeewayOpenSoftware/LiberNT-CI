@@ -225,6 +225,21 @@ ExpReleaseOrWaitForKeyedEvent(
             RemoveEntryList(&CurrentThread->KeyedWaitChain);
             InitializeListHead(&CurrentThread->KeyedWaitChain);
         }
+        else
+        {
+            /*
+             * A partner already took us off the list and released the
+             * semaphore under this lock, so the handoff happened. Consume
+             * that release (the semaphore shares storage with other waits)
+             * and report success, or the partner's release is lost.
+             */
+            KeWaitForSingleObject(&CurrentThread->KeyedWaitSemaphore,
+                                  WrKeyedEvent,
+                                  KernelMode,
+                                  FALSE,
+                                  NULL);
+            Status = STATUS_SUCCESS;
+        }
 
         /* Unlock the list */
         ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
