@@ -2154,6 +2154,18 @@ public:
         if (y + h > mi.rcMonitor.bottom) y = mi.rcMonitor.bottom - h;
         if (y < mi.rcMonitor.top + Sc(60)) y = mi.rcMonitor.top + Sc(60);
 
+        /* The fixed height does not fit a short screen at a large scale
+           (488 dip at 150% on 800 px), and the top margin above pushed the
+           bottom rows (search, Shut down) past the taskbar or off screen.
+           Shrink the menu instead: Layout anchors those rows to m_size.cy
+           and the list scrolls. */
+        int yLimit = (uPos == ABE_BOTTOM) ? prcBtn->top : mi.rcMonitor.bottom;
+        if (y + h > yLimit && yLimit - y >= Sc(200))
+        {
+            h = yLimit - y;
+            m_size.cy = h;
+        }
+
         m_ptFinal.x = x;
         m_ptFinal.y = y;
 
