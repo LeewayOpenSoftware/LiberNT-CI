@@ -71,6 +71,7 @@ set(NDIS6_SOURCE
     ndis/60util.c
     ndis/60ifprov.c
     ndis/60processor.c
+    ndis/60sizes.c
     include/ndis6_internal.h
     include/ndis6_wdi.h)
 set_source_files_properties(${NDIS6_SOURCE} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
