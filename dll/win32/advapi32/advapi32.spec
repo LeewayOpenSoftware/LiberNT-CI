@@ -554,7 +554,7 @@
 @ stdcall RegDeleteValueA(long str) kernelbase.RegDeleteValueA
 @ stdcall RegDeleteValueW(long wstr) kernelbase.RegDeleteValueW
 @ stdcall RegDisablePredefinedCache()
-@ stdcall -version=0x600+ RegDisablePredefinedCacheEx()
+@ stdcall -version=0x600+ RegDisablePredefinedCacheEx() kernelbase.RegDisablePredefinedCacheEx
 @ stdcall RegDisableReflectionKey(ptr)
 @ stdcall RegEnableReflectionKey(ptr)
 @ stdcall RegEnumKeyA(long long ptr long)
@@ -572,7 +572,7 @@
 @ stdcall RegLoadKeyA(long str str) kernelbase.RegLoadKeyA
 @ stdcall RegLoadKeyW(long wstr wstr) kernelbase.RegLoadKeyW
 @ stdcall RegNotifyChangeKeyValue(long long long long long) kernelbase.RegNotifyChangeKeyValue
-@ stdcall RegOpenCurrentUser(long ptr)
+@ stdcall RegOpenCurrentUser(long ptr) kernelbase.RegOpenCurrentUser
 @ stdcall RegOpenKeyA(long str ptr)
 @ stdcall RegOpenKeyExA(long str long long ptr) kernelbase.RegOpenKeyExA
 @ stdcall RegOpenKeyExW(long wstr long long ptr) kernelbase.RegOpenKeyExW
@@ -583,8 +583,8 @@
 @ stdcall RegOverridePredefKey(long long)
 @ stdcall RegQueryInfoKeyA(long ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr) kernelbase.RegQueryInfoKeyA
 @ stdcall RegQueryInfoKeyW(long ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr) kernelbase.RegQueryInfoKeyW
-@ stdcall RegQueryMultipleValuesA(long ptr long ptr ptr)
-@ stdcall RegQueryMultipleValuesW(long ptr long ptr ptr)
+@ stdcall RegQueryMultipleValuesA(long ptr long ptr ptr) kernelbase.RegQueryMultipleValuesA
+@ stdcall RegQueryMultipleValuesW(long ptr long ptr ptr) kernelbase.RegQueryMultipleValuesW
 @ stdcall RegQueryReflectionKey(ptr ptr)
 @ stdcall RegQueryValueA(long str ptr ptr)
 @ stdcall RegQueryValueExA(long str ptr ptr ptr ptr) kernelbase.RegQueryValueExA
