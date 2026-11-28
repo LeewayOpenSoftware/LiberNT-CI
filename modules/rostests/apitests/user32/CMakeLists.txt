@@ -72,6 +72,7 @@ list(APPEND SOURCE
     GW_ENABLEDPOPUP.c
     HiddenChildWindowPos.c
     ImeWindow.c
+    ImeWindowZOrder.c
     InitializeLpkHooks.c
     InjectTouchInput.c
     InputMessageSource.c
@@ -130,6 +131,8 @@ list(APPEND SOURCE
     SetWindowPlacement.c
     ShellHookShowActive.c
     SharedInputLanguage.c
+    ShellHookShowActive.c
+    SetWindowPosOwnerTree.c
     SetWindowPosZOrder.c
     WindowDisplayAffinity.c
     WindowRegionFrame.c
