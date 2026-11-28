@@ -128,50 +128,57 @@ OpenLogonLsaHandle(VOID)
     LSA_STRING LogonProcessName;
     LSA_STRING PackageName;
     LSA_OPERATIONAL_MODE SecurityMode = 0;
+    HANDLE NewHandle = NULL;
+    ULONG Package = 0;
     NTSTATUS Status;
 
     RtlInitAnsiString((PANSI_STRING)&LogonProcessName,
                       "User32LogonProcess");
 
+    /* Open into locals: LsaHandle is published only once it is usable */
     Status = LsaRegisterLogonProcess(&LogonProcessName,
-                                     &LsaHandle,
+                                     &NewHandle,
                                      &SecurityMode);
     if (!NT_SUCCESS(Status))
     {
         TRACE("LsaRegisterLogonProcess failed (Status 0x%08lx)\n", Status);
-        goto done;
+        return Status;
     }
 
     RtlInitAnsiString((PANSI_STRING)&PackageName,
                       MSV1_0_PACKAGE_NAME);
 
-    Status = LsaLookupAuthenticationPackage(LsaHandle,
+    Status = LsaLookupAuthenticationPackage(NewHandle,
                                             &PackageName,
-                                            &AuthenticationPackage);
+                                            &Package);
     if (!NT_SUCCESS(Status))
     {
+        /* The open failed: report that status, not the result of the cleanup */
+        NTSTATUS CloseStatus;
+
         TRACE("LsaLookupAuthenticationPackage failed (Status 0x%08lx)\n", Status);
-        goto done;
-    }
-
-    TRACE("AuthenticationPackage: 0x%08lx\n", AuthenticationPackage);
-
-done:
-    if (!NT_SUCCESS(Status))
-    {
-        if (LsaHandle != NULL)
+        CloseStatus = LsaDeregisterLogonProcess(NewHandle);
+        if (!NT_SUCCESS(CloseStatus))
         {
-            /* The open failed: report that status, not the result of the cleanup */
-            NTSTATUS CloseStatus = LsaDeregisterLogonProcess(LsaHandle);
-            if (!NT_SUCCESS(CloseStatus))
-            {
-                TRACE("LsaDeregisterLogonProcess failed (Status 0x%08lx)\n", CloseStatus);
-            }
-            LsaHandle = NULL;
+            TRACE("LsaDeregisterLogonProcess failed (Status 0x%08lx)\n", CloseStatus);
         }
+        return Status;
     }
 
-    return Status;
+    TRACE("AuthenticationPackage: 0x%08lx\n", Package);
+
+    /*
+     * Every handle to the same LSA sees the same package id, so the id can be
+     * stored before the handle. A thread that loses the race to publish its
+     * handle closes it and uses the winner's.
+     */
+    AuthenticationPackage = Package;
+    if (InterlockedCompareExchangePointer(&LsaHandle, NewHandle, NULL) != NULL)
+    {
+        LsaDeregisterLogonProcess(NewHandle);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 
