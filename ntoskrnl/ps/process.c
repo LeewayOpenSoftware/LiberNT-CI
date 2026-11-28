@@ -2541,6 +2541,7 @@ PsCheckImageLoadPolicy(
     BOOLEAN MemoryAllocated = FALSE, SaclPresent = FALSE, SaclDefaulted = FALSE;
     PACL Sacl = NULL;
     PACE_HEADER Ace;
+    PSID Sid;
     ULONG Index, Rid;
     NTSTATUS Status = STATUS_SUCCESS;
 
@@ -2569,8 +2570,10 @@ PsCheckImageLoadPolicy(
             {
                 if (!NT_SUCCESS(RtlGetAce(Sacl, Index, (PVOID*)&Ace))) break;
                 if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
-                Rid = *RtlSubAuthoritySid(&((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart,
-                                          *RtlSubAuthorityCountSid(&((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart) - 1);
+                Sid = &((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart;
+                Rid = (*RtlSubAuthorityCountSid(Sid) != 0) ?
+                      *RtlSubAuthoritySid(Sid, *RtlSubAuthorityCountSid(Sid) - 1) :
+                      SECURITY_MANDATORY_UNTRUSTED_RID;
                 if (Rid < SECURITY_MANDATORY_MEDIUM_RID)
                 {
                     Status = STATUS_ACCESS_DENIED;

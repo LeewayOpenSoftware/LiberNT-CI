@@ -973,6 +973,7 @@ ObpLabelWithinCallerIntegrity(
     ULONG Index;
     PACE_HEADER Ace;
     ULONG LabelRid = SECURITY_MANDATORY_UNTRUSTED_RID;
+    PSID Sid;
     PACCESS_TOKEN Token;
     TOKEN_TYPE TokenType;
     BOOLEAN EffectiveOnly;
@@ -986,7 +987,9 @@ ObpLabelWithinCallerIntegrity(
         {
             if (!NT_SUCCESS(RtlGetAce(Sacl, Index, (PVOID*)&Ace))) break;
             if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
-            LabelRid = *RtlSubAuthoritySid(&((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart, 0);
+            Sid = &((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart;
+            if (*RtlSubAuthorityCountSid(Sid) != 0)
+                LabelRid = *RtlSubAuthoritySid(Sid, *RtlSubAuthorityCountSid(Sid) - 1);
             break;
         }
     }
