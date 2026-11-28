@@ -564,78 +564,6 @@ static NTSTATUS create_key( HKEY *retkey, HKEY root, UNICODE_STRING name, ULONG 
     return status;
 }
 
-#ifdef __REACTOS__
-/*
- * With the cache disabled a root is opened again for each caller identity, so HKEY_CURRENT_USER
- * follows impersonation. Callers never close a root handle, so each one opened that way is kept
- * here, once per root and user, instead of leaking a new handle on every call.
- */
-#define KEPT_ROOT_KEYS 16
-
-static struct
-{
-    int idx;
-    WCHAR user[192];        /* \Registry\User\<sid> for HKEY_CURRENT_USER, else empty */
-    HKEY key;
-} kept_root_keys[KEPT_ROOT_KEYS];
-static unsigned int kept_root_count;
-
-static CRITICAL_SECTION kept_root_cs;
-static CRITICAL_SECTION_DEBUG kept_root_cs_debug =
-{
-    0, 0, &kept_root_cs,
-    { &kept_root_cs_debug.ProcessLocksList,
-      &kept_root_cs_debug.ProcessLocksList },
-    0, 0, { (DWORD_PTR)(__FILE__ ": kept_root_cs") }
-};
-static CRITICAL_SECTION kept_root_cs = { &kept_root_cs_debug, -1, 0, 0, 0, 0 };
-
-static HKEY keep_uncached_root_hkey( int idx, HKEY hkey )
-{
-    WCHAR user[ARRAY_SIZE(kept_root_keys[0].user)] = L"";
-    unsigned int i;
-    HKEY ret = hkey;
-
-    if (idx == HandleToUlong(HKEY_CURRENT_USER) - HandleToUlong(HKEY_SPECIAL_ROOT_FIRST))
-    {
-        UNICODE_STRING path;
-
-        if (RtlFormatCurrentUserKeyPath( &path )) return hkey;
-        if (path.Length / sizeof(WCHAR) >= ARRAY_SIZE(user))
-        {
-            RtlFreeUnicodeString( &path );
-            return hkey;
-        }
-        memcpy( user, path.Buffer, path.Length );
-        user[path.Length / sizeof(WCHAR)] = 0;
-        RtlFreeUnicodeString( &path );
-    }
-
-    RtlEnterCriticalSection( &kept_root_cs );
-    for (i = 0; i < kept_root_count; i++)
-    {
-        if (kept_root_keys[i].idx == idx && !wcsicmp( kept_root_keys[i].user, user ))
-        {
-            ret = kept_root_keys[i].key;
-            break;
-        }
-    }
-    if (i == kept_root_count && kept_root_count < KEPT_ROOT_KEYS)
-    {
-        kept_root_keys[i].idx = idx;
-        lstrcpynW( kept_root_keys[i].user, user, ARRAY_SIZE(kept_root_keys[i].user) );
-        kept_root_keys[i].key = hkey;
-        kept_root_count++;
-    }
-    else if (i == kept_root_count)
-        WARN( "more than %u uncached root keys; this one is not kept\n", KEPT_ROOT_KEYS );
-    RtlLeaveCriticalSection( &kept_root_cs );
-
-    if (ret != hkey) NtClose( hkey );   /* the kept handle for this root and user serves */
-    return ret;
-}
-#endif
-
 /* create one of the HKEY_* special root keys */
 static HKEY create_special_root_hkey( HKEY hkey, DWORD access )
 {
@@ -671,11 +599,7 @@ static HKEY create_special_root_hkey( HKEY hkey, DWORD access )
             NtClose( hkey );  /* somebody beat us to it */
     }
     else
-#ifdef __REACTOS__
-        ret = keep_uncached_root_hkey( idx, hkey );
-#else
         ret = hkey;
-#endif
     return ret;
 }
 
@@ -765,9 +689,7 @@ NTSTATUS WINAPI DisablePredefinedHandleTableInternal( HKEY hkey )
  * MapPredefinedHandleInternal (kernelbase.@)
  *
  * Resolve a predefined key to the handle this process uses for it, so the
- * advapi32 entry points share the one cache. The caller never closes the
- * result: it is the cached handle, or with the cache disabled the one kept
- * for this root and user.
+ * advapi32 entry points share the one cache.
  */
 NTSTATUS WINAPI MapPredefinedHandleInternal( HKEY hkey, HKEY *real_key )
 {
