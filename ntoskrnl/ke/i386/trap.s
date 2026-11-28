@@ -181,6 +181,10 @@ _KiEndUnexpectedRange@0:
 
 /* EXIT CODE *****************************************************************/
 
+/* KiRecoverUserReturnFault (traphdlr.c) recognizes faults between these labels */
+PUBLIC _KiTrapExitCodeStart
+_KiTrapExitCodeStart:
+
 KiTrapExitStub KiSystemCallReturn,        (KI_RESTORE_EAX OR KI_RESTORE_EFLAGS OR KI_EXIT_JMP)
 KiTrapExitStub KiSystemCallSysExitReturn, (KI_RESTORE_EAX OR KI_RESTORE_FS OR KI_RESTORE_EFLAGS OR KI_EXIT_SYSCALL)
 KiTrapExitStub KiSystemCallTrapReturn,    (KI_RESTORE_EAX OR KI_RESTORE_FS OR KI_EXIT_IRET)
@@ -189,6 +193,9 @@ KiTrapExitStub KiEditedTrapReturn,        (KI_RESTORE_VOLATILES OR KI_RESTORE_EF
 KiTrapExitStub KiTrapReturn,              (KI_RESTORE_VOLATILES OR KI_RESTORE_SEGMENTS OR KI_EXIT_IRET)
 KiTrapExitStub KiTrapReturnNoSegments,    (KI_RESTORE_VOLATILES OR KI_EXIT_IRET)
 KiTrapExitStub KiTrapReturnNoSegmentsRet8,(KI_RESTORE_VOLATILES OR KI_RESTORE_EFLAGS OR KI_EXIT_RET8)
+
+PUBLIC _KiTrapExitCodeEnd
+_KiTrapExitCodeEnd:
 
 EXTERN _PsConvertToGuiThread@0:PROC
 

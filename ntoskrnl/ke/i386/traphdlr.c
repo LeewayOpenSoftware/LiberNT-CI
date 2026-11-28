@@ -904,6 +904,121 @@ KiTrap0AHandler(IN PKTRAP_FRAME TrapFrame)
     KiSystemFatalException(EXCEPTION_INVALID_TSS, TrapFrame);
 }
 
+/* The trap exit stubs (trap.s) lie between these two labels */
+extern UCHAR KiTrapExitCodeStart[];
+extern UCHAR KiTrapExitCodeEnd[];
+
+/*
+ * A selector the thread chose (NtSetContextThread, an LDT entry changed by
+ * NtSetLdtEntries after it was loaded) can fault in kernel mode while a trap
+ * exit stub loads it, or while its iretd loads CS and SS. The fault belongs
+ * to the thread, not to the system. The faulting stub had already restored
+ * every general register, so they are in this nested frame; the part of the
+ * old frame that held the return EIP, CS, EFLAGS, ESP and SS is still intact
+ * right above it. Rebuild the user frame here and finish the return from it.
+ * Returns only when the fault is not one of these.
+ */
+static
+VOID
+KiRecoverUserReturnFault(IN PKTRAP_FRAME TrapFrame)
+{
+    PUCHAR Ip = (PUCHAR)TrapFrame->Eip;
+    PULONG Stack = &TrapFrame->HardwareEsp; /* ESP when the stub faulted */
+    ULONG Eip, Cs, EFlags, Esp, Ss, FieldOffset;
+    LONG Displacement;
+
+    /* Only a kernel-mode fault inside the exit stubs */
+    if (KiUserTrap(TrapFrame) || KiV86Trap(TrapFrame)) return;
+    if ((Ip < KiTrapExitCodeStart) || (Ip >= KiTrapExitCodeEnd)) return;
+
+    if (Ip[0] == 0xCF)
+    {
+        /* iretd: ESP points at the IRET frame */
+        Eip = Stack[0];
+        Cs = Stack[1];
+        EFlags = Stack[2];
+        Esp = Stack[3];
+        Ss = Stack[4];
+    }
+    else
+    {
+        /* mov sreg, [esp + disp8/disp32], optionally with an operand size prefix */
+        if (Ip[0] == 0x66) Ip++;
+        if ((Ip[0] != 0x8E) || ((Ip[1] & 7) != 4) || (Ip[2] != 0x24)) return;
+        if ((Ip[1] >> 6) == 1) Displacement = (CHAR)Ip[3];
+        else if ((Ip[1] >> 6) == 2) Displacement = *(LONG UNALIGNED *)&Ip[3];
+        else return;
+
+        switch ((Ip[1] >> 3) & 7)
+        {
+            case 0: FieldOffset = FIELD_OFFSET(KTRAP_FRAME, SegEs); break;
+            case 3: FieldOffset = FIELD_OFFSET(KTRAP_FRAME, SegDs); break;
+            case 4: FieldOffset = FIELD_OFFSET(KTRAP_FRAME, SegFs); break;
+            case 5: FieldOffset = FIELD_OFFSET(KTRAP_FRAME, SegGs); break;
+            default: return;
+        }
+
+        /* The displacement tells which member of the old frame ESP points at */
+        if ((FieldOffset - Displacement) == FIELD_OFFSET(KTRAP_FRAME, Eip))
+        {
+            /* An iretd stub: the IRET frame is next */
+            Eip = Stack[0];
+            Cs = Stack[1];
+            EFlags = Stack[2];
+            Esp = Stack[3];
+            Ss = Stack[4];
+        }
+        else if ((FieldOffset - Displacement) == FIELD_OFFSET(KTRAP_FRAME, EFlags))
+        {
+            /* The sysexit stub: EDX and ECX already hold the user EIP and ESP */
+            Eip = TrapFrame->Edx;
+            Esp = TrapFrame->Ecx;
+            Cs = KGDT_R3_CODE | RPL_MASK;
+            Ss = KGDT_R3_DATA | RPL_MASK;
+            EFlags = Stack[0] | EFLAGS_INTERRUPT_MASK;
+        }
+        else
+        {
+            return;
+        }
+    }
+
+    /* It must be a return to protected user mode (not a BIOS call return) */
+    if (!(Cs & RPL_MASK) || ((Cs & ~RPL_MASK) == KGDT_R0_CODE) ||
+        (EFlags & EFLAGS_V86_MASK))
+    {
+        return;
+    }
+
+    /* This frame now describes the user context being returned to */
+    TrapFrame->Eip = Eip;
+    TrapFrame->SegCs = Cs;
+    TrapFrame->EFlags = EFlags;
+    TrapFrame->HardwareEsp = Esp;
+    TrapFrame->HardwareSegSs = Ss;
+    TrapFrame->ErrCode = 0;
+
+    if (Ip[0] == 0xCF)
+    {
+        /* CS, SS or EIP cannot be used: the thread gets an access violation */
+        if (KeGetCurrentThread()->Header.ActiveDR7)
+            KiHandleDebugRegistersOnTrapEntry(TrapFrame);
+        _enable();
+        KiDispatchException2Args(STATUS_ACCESS_VIOLATION,
+                                 Eip,
+                                 0,
+                                 0xFFFFFFFF,
+                                 TrapFrame);
+    }
+
+    /* A data segment cannot be loaded: return with the standard ones */
+    TrapFrame->SegDs = KGDT_R3_DATA | RPL_MASK;
+    TrapFrame->SegEs = KGDT_R3_DATA | RPL_MASK;
+    TrapFrame->SegFs = KGDT_R3_TEB | RPL_MASK;
+    TrapFrame->SegGs = 0;
+    KiTrapReturn(TrapFrame);
+}
+
 DECLSPEC_NORETURN
 VOID
 FASTCALL
@@ -920,6 +1035,9 @@ KiTrap0BHandler(IN PKTRAP_FRAME TrapFrame)
                                  TrapFrame->Eip,
                                  TrapFrame);
     }
+
+    /* A fault while returning to user mode goes to the thread */
+    KiRecoverUserReturnFault(TrapFrame);
 
     /* FIXME: Kill the system */
     UNIMPLEMENTED;
@@ -942,6 +1060,9 @@ KiTrap0CHandler(IN PKTRAP_FRAME TrapFrame)
                                  TrapFrame->Eip,
                                  TrapFrame);
     }
+
+    /* A fault while returning to user mode goes to the thread */
+    KiRecoverUserReturnFault(TrapFrame);
 
     /* FIXME: Kill the system */
     UNIMPLEMENTED;
@@ -1199,6 +1320,9 @@ KiTrap0DHandler(IN PKTRAP_FRAME TrapFrame)
         }
         else
         {
+            /* A return to user mode with a CS or SS the thread cannot use */
+            KiRecoverUserReturnFault(TrapFrame);
+
             /* Otherwise, this is another kind of IRET fault */
             UNIMPLEMENTED_FATAL();
         }
@@ -1214,6 +1338,9 @@ KiTrap0DHandler(IN PKTRAP_FRAME TrapFrame)
                                  TrapFrame->Eip,
                                  TrapFrame);
     }
+
+    /* A user segment that cannot be loaded on the way back to user mode */
+    KiRecoverUserReturnFault(TrapFrame);
 
     /* Check for lazy segment load */
     if (TrapFrame->SegDs != (KGDT_R3_DATA | RPL_MASK))
