@@ -53,17 +53,19 @@ ExpGetTimeZoneId(
     LARGE_INTEGER StandardTime;
     LARGE_INTEGER DaylightTime;
     LARGE_INTEGER LocalTimeNow = *TimeNow;
+    RTL_TIME_ZONE_INFORMATION TimeZoneInfo;
     NTSTATUS Status;
 
     DPRINT("ExpGetTimeZoneId\n");
 
-    /* Read time zone information from the registry */
-    Status = RtlQueryTimeZoneInformation(&ExpTimeZoneInfo);
+    /* Read time zone information from the registry; publish it only once complete */
+    Status = RtlQueryTimeZoneInformation(&TimeZoneInfo);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("RtlQueryTimeZoneInformation failed (Status 0x%08lx)\n", Status);
         return FALSE;
     }
+    ExpTimeZoneInfo = TimeZoneInfo;
 
     /* Get the default bias */
     NewTimeZoneBias->QuadPart = (LONGLONG)ExpTimeZoneInfo.Bias * TICKSPERMINUTE;
@@ -425,18 +427,20 @@ ExpSetTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION TimeZoneInformation)
     LARGE_INTEGER LocalTime, SystemTime, OldTime, NewTimeZoneBias;
     TIME_FIELDS TimeFields;
     BOOLEAN Success;
+    RTL_TIME_ZONE_INFORMATION TimeZoneInfo;
     NTSTATUS Status;
     LARGE_INTEGER LocalTimeNow;
 
     DPRINT("ExpSetTimeZoneInformation called\n");
 
-    /* Read time zone information from the registry */
-    Status = RtlQueryTimeZoneInformation(&ExpTimeZoneInfo);
+    /* Read time zone information from the registry; publish it only once complete */
+    Status = RtlQueryTimeZoneInformation(&TimeZoneInfo);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("RtlQueryTimeZoneInformation failed (Status 0x%08lx)\n", Status);
         return FALSE;
     }
+    ExpTimeZoneInfo = TimeZoneInfo;
 
     /* Get the default bias */
     NewTimeZoneBias.QuadPart = (LONGLONG)ExpTimeZoneInfo.Bias * TICKSPERMINUTE;
