@@ -20,6 +20,9 @@
 /* See fstubex.c */
 #define EFI_PMBR_OSTYPE_EFI 0xEE
 
+/* An extended partition chain longer than this does not end and is corrupt */
+#define FSTUB_MAX_PARTITION_TABLES 1024
+
 typedef enum _DISK_MANAGER
 {
     NoDiskManager,
@@ -1801,7 +1804,11 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
         PartitionDescriptor = (PPARTITION_DESCRIPTOR)&Buffer[PARTITION_TABLE_OFFSET];
 
         /* Start looping partitions */
-        j++;
+        if (++j >= FSTUB_MAX_PARTITION_TABLES)
+        {
+            Status = STATUS_DISK_CORRUPT_ERROR;
+            break;
+        }
         DPRINT("FSTUB: Partition Table %d:\n", j);
         for (Entry = 1, k = 0; Entry <= NUM_PARTITION_TABLE_ENTRIES; Entry++, PartitionDescriptor++)
         {
@@ -2101,7 +2108,7 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
     LARGE_INTEGER Offset, VolumeOffset;
     PUCHAR Buffer = NULL;
     ULONG BufferSize;
-    ULONG i = 0;
+    ULONG i = 0, Tables = 0;
     ULONG Entry;
     PPARTITION_DESCRIPTOR PartitionDescriptor;
     BOOLEAN IsPrimary = TRUE, IsEzDrive = FALSE;
@@ -2133,6 +2140,13 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     do
     {
+        /* A chain that does not end is corrupt */
+        if (++Tables > FSTUB_MAX_PARTITION_TABLES)
+        {
+            Status = STATUS_DISK_CORRUPT_ERROR;
+            break;
+        }
+
         /* Reset the event since we reuse it */
         KeClearEvent(&Event);
 

@@ -233,8 +233,9 @@ FstubAllocateDiskInformation(IN PDEVICE_OBJECT DeviceObject,
         RtlCopyMemory(&DiskInformation->DiskGeometry, DiskGeometry, sizeof(DISK_GEOMETRY_EX));
     }
 
-    /* Ensure read/received information are correct */
+    /* Ensure read/received information are correct; a sector holds whole partition entries */
     if (DiskInformation->DiskGeometry.Geometry.BytesPerSector == 0 ||
+        (DiskInformation->DiskGeometry.Geometry.BytesPerSector % PARTITION_ENTRY_SIZE) != 0 ||
         DiskInformation->DiskGeometry.DiskSize.QuadPart == 0)
     {
         ExFreePoolWithTag(DiskInformation, TAG_FSTUB);
@@ -898,6 +899,15 @@ FstubReadHeaderEFI(IN PDISK_INFORMATION Disk,
         return STATUS_DISK_CORRUPT_ERROR;
     }
 
+    /* The entry array must use our entry size and its layout must fit in 32 bits */
+    if (EFIHeader->SizeOfPartitionEntry != PARTITION_ENTRY_SIZE ||
+        EFIHeader->NumberOfEntries > (MAXULONG - FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry)) /
+                                     sizeof(PARTITION_INFORMATION_EX))
+    {
+        DPRINT("EFI::Invalid partition entry array!\n");
+        return STATUS_DISK_CORRUPT_ERROR;
+    }
+
     /* Allocate a buffer to read a sector on the disk */
     Sector = ExAllocatePoolWithTag(NonPagedPool,
                                    Disk->SectorSize,
@@ -944,11 +954,8 @@ FstubReadHeaderEFI(IN PDISK_INFORMATION Disk,
             return Status;
         }
 
-        /* Then complete checksum by computing on each partition */
-        for (i = 0; i < LonelyPartitions; i++)
-        {
-            PreviousCRC32 = RtlComputeCrc32(PreviousCRC32, Sector + i * PARTITION_ENTRY_SIZE, PARTITION_ENTRY_SIZE);
-        }
+        /* Then complete checksum on the bytes of those partitions */
+        PreviousCRC32 = RtlComputeCrc32(PreviousCRC32, Sector, LonelyPartitions);
     }
 
     /* Finally, release memory */
