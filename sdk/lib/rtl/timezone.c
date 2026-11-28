@@ -39,6 +39,9 @@ RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION TimeZoneInformation)
                                         NULL);
     }
 
+    /* A value the key does not hold reads as zero, not as what the buffer held */
+    RtlZeroMemory(TimeZoneInformation, sizeof(*TimeZoneInformation));
+
     RtlZeroMemory(QueryTable,
                   sizeof(QueryTable));
 
