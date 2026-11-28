@@ -1193,6 +1193,7 @@ public:
     HWND m_hwndFlyout;
     ULONGLONG m_LastDismiss;
     UINT m_uPosition;
+    RECT m_rcBtn;
     WCHAR m_szUser[128];
     BOOL m_bTracking;
     BOOL m_bInContextMenu;
@@ -1215,6 +1216,7 @@ public:
         ZeroMemory(&m_ViewAnim, sizeof(m_ViewAnim));
         ZeroMemory(&m_size, sizeof(m_size));
         ZeroMemory(&m_ptFinal, sizeof(m_ptFinal));
+        ZeroMemory(&m_rcBtn, sizeof(m_rcBtn));
         m_szUser[0] = 0;
     }
 
@@ -2097,6 +2099,67 @@ public:
         SetLayeredWindowAttributes(m_UserPic.m_hWnd, 0, alpha, LWA_ALPHA);
     }
 
+    /* Size and position of the menu for m_uPosition next to m_rcBtn on the
+       nearest monitor.  Shared by Popup and OnDpiChange so a live DPI or
+       display change keeps the same fit.  Sets m_size and the slide offsets. */
+    VOID ComputePlacement(int *px, int *py, int *pw, int *ph)
+    {
+        int w = MenuW(), h = MenuH();
+
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        POINT ptRef = { m_rcBtn.left, m_rcBtn.top };
+        GetMonitorInfoW(MonitorFromPoint(ptRef, MONITOR_DEFAULTTONEAREST), &mi);
+
+        int x, y;
+        m_dxSlide = 0;
+        m_dySlide = 0;
+        switch (m_uPosition)
+        {
+            case ABE_TOP:
+                x = m_rcBtn.left;
+                y = m_rcBtn.bottom;
+                m_dySlide = -Sc(16);
+                break;
+            case ABE_LEFT:
+                x = m_rcBtn.right;
+                y = m_rcBtn.top;
+                m_dxSlide = -Sc(16);
+                break;
+            case ABE_RIGHT:
+                x = m_rcBtn.left - w;
+                y = m_rcBtn.top;
+                m_dxSlide = Sc(16);
+                break;
+            default:
+                x = m_rcBtn.left;
+                y = m_rcBtn.top - h;
+                m_dySlide = Sc(16);
+                break;
+        }
+
+        if (x + w > mi.rcMonitor.right) x = mi.rcMonitor.right - w;
+        if (x < mi.rcMonitor.left) x = mi.rcMonitor.left;
+        if (y + h > mi.rcMonitor.bottom) y = mi.rcMonitor.bottom - h;
+        if (y < mi.rcMonitor.top + Sc(60)) y = mi.rcMonitor.top + Sc(60);
+
+        /* The fixed height does not fit a short screen at a large scale
+           (488 dip at 150% on 800 px), and the top margin above pushed the
+           bottom rows (search, Shut down) past the taskbar or off screen.
+           Shrink the menu instead: Layout anchors those rows to m_size.cy
+           and the list scrolls. */
+        int yLimit = (m_uPosition == ABE_BOTTOM) ? m_rcBtn.top : mi.rcMonitor.bottom;
+        if (y + h > yLimit && yLimit - y >= Sc(200))
+            h = yLimit - y;
+
+        m_size.cx = w;
+        m_size.cy = h;
+        *px = x;
+        *py = y;
+        *pw = w;
+        *ph = h;
+    }
+
     HRESULT Popup(const RECT *prcBtn, UINT uPos)
     {
         if (!IsWindow())
@@ -2113,47 +2176,10 @@ public:
         RefreshLiquidMaterial();
         RebuildData();
 
-        int w = MenuW(), h = MenuH();
-        m_size.cx = w;
-        m_size.cy = h;
+        m_rcBtn = *prcBtn;
 
-        MONITORINFO mi;
-        mi.cbSize = sizeof(mi);
-        POINT ptRef = { prcBtn->left, prcBtn->top };
-        GetMonitorInfoW(MonitorFromPoint(ptRef, MONITOR_DEFAULTTONEAREST), &mi);
-
-        int x, y;
-        m_dxSlide = 0;
-        m_dySlide = 0;
-        switch (uPos)
-        {
-            case ABE_TOP:
-                x = prcBtn->left;
-                y = prcBtn->bottom;
-                m_dySlide = -Sc(16);
-                break;
-            case ABE_LEFT:
-                x = prcBtn->right;
-                y = prcBtn->top;
-                m_dxSlide = -Sc(16);
-                break;
-            case ABE_RIGHT:
-                x = prcBtn->left - w;
-                y = prcBtn->top;
-                m_dxSlide = Sc(16);
-                break;
-            default:
-                x = prcBtn->left;
-                y = prcBtn->top - h;
-                m_dySlide = Sc(16);
-                break;
-        }
-
-        if (x + w > mi.rcMonitor.right) x = mi.rcMonitor.right - w;
-        if (x < mi.rcMonitor.left) x = mi.rcMonitor.left;
-        if (y + h > mi.rcMonitor.bottom) y = mi.rcMonitor.bottom - h;
-        if (y < mi.rcMonitor.top + Sc(60)) y = mi.rcMonitor.top + Sc(60);
-
+        int x, y, w, h;
+        ComputePlacement(&x, &y, &w, &h);
         m_ptFinal.x = x;
         m_ptFinal.y = y;
 
@@ -2915,20 +2941,43 @@ public:
         bHandled = FALSE; /* a broadcast: let default processing run too */
 
         int iNewDpi = (int)ShellGetDpiForWindow(m_hWnd);
-        if (iNewDpi <= 0 || iNewDpi == m_iDpi)
+        if (iNewDpi <= 0)
+            return 0;
+        /* A resolution or monitor change at the same DPI still has to
+           re-fit an open menu; only the fonts can be kept. */
+        if (iNewDpi == m_iDpi && !IsWindowVisible())
             return 0;
 
-        m_iDpi = iNewDpi;
+        if (iNewDpi != m_iDpi)
+        {
+            m_iDpi = iNewDpi;
 
-        DestroyFonts();
-        BuildFonts();
-        if (m_hwndEdit)
-            ::SendMessageW(m_hwndEdit, WM_SETFONT, (WPARAM)m_hFont, TRUE);
-        m_UserPic.m_iDpi = m_iDpi;
+            DestroyFonts();
+            BuildFonts();
+            if (m_hwndEdit)
+                ::SendMessageW(m_hwndEdit, WM_SETFONT, (WPARAM)m_hFont, TRUE);
+            m_UserPic.m_iDpi = m_iDpi;
+        }
 
         if (IsWindowVisible())
-            SetWindowPos(NULL, 0, 0, MenuW(), MenuH(),
-                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        {
+            /* Same fit as Popup: the menu may no longer fit the screen, and
+               the layout follows m_size.  The taskbar may have moved or
+               changed height, so take the Start button rectangle again. */
+            HWND hwndStart = m_hwndTray ? ::GetDlgItem(m_hwndTray, IDC_STARTBTN) : NULL;
+            RECT rcBtn;
+            int x, y, w, h;
+
+            if (hwndStart && ::GetWindowRect(hwndStart, &rcBtn))
+                m_rcBtn = rcBtn;
+            ComputePlacement(&x, &y, &w, &h);
+            m_ptFinal.x = x;
+            m_ptFinal.y = y;
+            Layout();
+            LayoutRows();
+            SetWindowPos(NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            PositionUserPic(x, y, 255);
+        }
         InvalidateRect(NULL, TRUE);
         return 0;
     }
