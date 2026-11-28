@@ -22,6 +22,7 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 ICU_VERSION = "72.1"
+ICU_SOURCE_TAG = "release-72-1"
 ICU_SOURCE = "https://github.com/unicode-org/icu/releases/download/release-72-1/icu4c-72_1-src.tgz"
 ICU_SHA256 = "a2d2d38217092a7ed56635e34467f92f976b370e20182ad325edea6681a71d68"
 # The llvm-mingw host build and the container platform follow the build machine; each one cross-builds every arch.
@@ -146,7 +147,17 @@ def write_zip(root, arch, release, output):
             "release": release,
             "arch": arch,
             "icu": ICU_VERSION,
-            "license": "Unicode-3.0",
+            "license": "Unicode-DFS-2016",
+            "source": {
+                "tag": ICU_SOURCE_TAG,
+                "url": ICU_SOURCE,
+                "sha256": ICU_SHA256,
+            },
+            "toolchain": {
+                "name": "llvm-mingw",
+                "release": LLVM_MINGW_RELEASE,
+                "host_sha256": LLVM_MINGW_HOST[platform.machine()][2],
+            },
             "system32": ["icu.dll"],
         }, indent=2) + "\n")
 
