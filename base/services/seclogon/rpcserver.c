@@ -67,6 +67,7 @@ typedef struct _DESKTOP_GRANT
     LONG Count;
     BOOL WinStaAdded;
     BOOL DesktopAdded;
+    DWORD SessionId;
     PSID Sid;
     WCHAR Path[MAX_PATH];
 } DESKTOP_GRANT, *PDESKTOP_GRANT;
@@ -197,19 +198,42 @@ IsServiceAccountToken(
            IsWellKnownSid(User->User.Sid, WinLocalServiceSid);
 }
 
-/* Caller holds DesktopAccessLock: the desktop is opened through the process window station */
+/* win32u system calls (win32ss/include/ntuser.h) */
+HWINSTA
+NTAPI
+NtUserOpenWindowStation(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    ACCESS_MASK dwDesiredAccess);
+
+HDESK
+NTAPI
+NtUserOpenDesktop(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    DWORD dwFlags,
+    ACCESS_MASK dwDesiredAccess);
+
+/*
+ * Opens the window station and desktop of DesktopPath in the given session.
+ * This service runs in session 0, so the objects are opened by their full
+ * names, never through this process's own window station. An open from
+ * another session may ask only for standard rights on the window station
+ * (READ_CONTROL, WRITE_DAC). Caller holds DesktopAccessLock.
+ */
 static
 DWORD
 OpenDesktopPath(
     _In_ PCWSTR DesktopPath,
+    _In_ DWORD SessionId,
     _In_ ACCESS_MASK WinStaAccess,
     _In_ ACCESS_MASK DesktopAccess,
     _Out_ HWINSTA *phWinSta,
     _Out_ HDESK *phDesktop)
 {
     WCHAR WinStaName[MAX_PATH];
+    WCHAR WinStaPath[MAX_PATH + 64];
     PCWSTR DesktopName, Separator;
-    HWINSTA hOldWinSta;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
     DWORD dwError;
 
     *phWinSta = NULL;
@@ -229,17 +253,39 @@ OpenDesktopPath(
         DesktopName = DesktopPath;
     }
 
-    *phWinSta = OpenWindowStationW(WinStaName, FALSE, WinStaAccess);
-    if (*phWinSta == NULL)
-        return GetLastError();
+    if (SessionId != 0)
+    {
+        if (FAILED(StringCchPrintfW(WinStaPath, ARRAYSIZE(WinStaPath),
+                                    L"\\Sessions\\%lu\\Windows\\WindowStations\\%s",
+                                    SessionId, WinStaName)))
+            return ERROR_INVALID_PARAMETER;
+    }
+    else
+    {
+        if (FAILED(StringCchPrintfW(WinStaPath, ARRAYSIZE(WinStaPath),
+                                    L"\\Windows\\WindowStations\\%s", WinStaName)))
+            return ERROR_INVALID_PARAMETER;
+    }
 
-    hOldWinSta = GetProcessWindowStation();
-    if (!SetProcessWindowStation(*phWinSta))
-        return GetLastError();
-    *phDesktop = OpenDesktopW(DesktopName, 0, FALSE, DesktopAccess);
-    dwError = *phDesktop ? ERROR_SUCCESS : GetLastError();
-    SetProcessWindowStation(hOldWinSta);
-    return dwError;
+    RtlInitUnicodeString(&Name, WinStaPath);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    *phWinSta = NtUserOpenWindowStation(&ObjectAttributes, WinStaAccess);
+    if (*phWinSta == NULL)
+    {
+        dwError = GetLastError();
+        return dwError ? dwError : ERROR_ACCESS_DENIED;
+    }
+
+    /* The desktop name is parsed below the window station, as OpenDesktopW does */
+    RtlInitUnicodeString(&Name, DesktopName);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, *phWinSta, NULL);
+    *phDesktop = NtUserOpenDesktop(&ObjectAttributes, 0, DesktopAccess);
+    if (*phDesktop == NULL)
+    {
+        dwError = GetLastError();
+        return dwError ? dwError : ERROR_ACCESS_DENIED;
+    }
+    return ERROR_SUCCESS;
 }
 
 static
@@ -254,27 +300,89 @@ CloseDesktopPath(
         CloseWindowStation(hWinSta);
 }
 
+static const GENERIC_MAPPING WinStaMapping =
+{
+    STANDARD_RIGHTS_READ | WINSTA_ENUMDESKTOPS | WINSTA_ENUMERATE | WINSTA_READATTRIBUTES | WINSTA_READSCREEN,
+    STANDARD_RIGHTS_WRITE | WINSTA_ACCESSCLIPBOARD | WINSTA_CREATEDESKTOP | WINSTA_WRITEATTRIBUTES,
+    STANDARD_RIGHTS_EXECUTE | WINSTA_ACCESSGLOBALATOMS | WINSTA_EXITWINDOWS,
+    STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS
+};
+
+static const GENERIC_MAPPING DesktopMapping =
+{
+    STANDARD_RIGHTS_READ | DESKTOP_ENUMERATE | DESKTOP_READOBJECTS,
+    STANDARD_RIGHTS_WRITE | DESKTOP_CREATEMENU | DESKTOP_CREATEWINDOW | DESKTOP_HOOKCONTROL |
+        DESKTOP_JOURNALPLAYBACK | DESKTOP_JOURNALRECORD | DESKTOP_WRITEOBJECTS,
+    STANDARD_RIGHTS_EXECUTE | DESKTOP_SWITCHDESKTOP,
+    STANDARD_RIGHTS_REQUIRED | DESKTOP_CREATEMENU | DESKTOP_CREATEWINDOW | DESKTOP_ENUMERATE |
+        DESKTOP_HOOKCONTROL | DESKTOP_JOURNALPLAYBACK | DESKTOP_JOURNALRECORD | DESKTOP_READOBJECTS |
+        DESKTOP_SWITCHDESKTOP | DESKTOP_WRITEOBJECTS
+};
+
+/* TRUE when the token is granted all of Access on the object */
+static
+BOOL
+TokenHasObjectAccess(
+    _In_ HANDLE hObject,
+    _In_ HANDLE hToken,
+    _In_ ACCESS_MASK Access,
+    _In_ const GENERIC_MAPPING *Mapping)
+{
+    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
+    UCHAR PrivilegeBuffer[sizeof(PRIVILEGE_SET) + 4 * sizeof(LUID_AND_ATTRIBUTES)];
+    DWORD PrivilegeLength = sizeof(PrivilegeBuffer);
+    GENERIC_MAPPING LocalMapping = *Mapping;
+    DWORD Granted = 0;
+    BOOL Status = FALSE;
+    BOOL Result = FALSE;
+
+    if (GetSecurityInfo(hObject, SE_WINDOW_OBJECT,
+                        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        NULL, NULL, NULL, NULL, &SecurityDescriptor) != ERROR_SUCCESS)
+        return FALSE;
+
+    if (AccessCheck(SecurityDescriptor, hToken, Access, &LocalMapping,
+                    (PPRIVILEGE_SET)PrivilegeBuffer, &PrivilegeLength, &Granted, &Status))
+        Result = Status && ((Granted & Access) == Access);
+
+    LocalFree(SecurityDescriptor);
+    return Result;
+}
+
 /* Caller holds DesktopAccessLock: what is granted must be what the client may already use itself */
 static
 DWORD
 CheckClientDesktopAccess(
     _In_ handle_t hBinding,
-    _In_ PCWSTR DesktopPath)
+    _In_ PCWSTR DesktopPath,
+    _In_ DWORD SessionId)
 {
     HANDLE hClientToken = NULL;
     HWINSTA hWinSta = NULL;
     HDESK hDesktop = NULL;
     DWORD dwError;
 
+    /* The objects are read by the service; the client token is only checked against them */
+    dwError = OpenDesktopPath(DesktopPath, SessionId, READ_CONTROL, READ_CONTROL, &hWinSta, &hDesktop);
+    if (dwError != ERROR_SUCCESS)
+    {
+        CloseDesktopPath(hWinSta, hDesktop);
+        return dwError;
+    }
+
     if (RpcImpersonateClient(hBinding) != RPC_S_OK)
+    {
+        CloseDesktopPath(hWinSta, hDesktop);
         return ERROR_ACCESS_DENIED;
+    }
 
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hClientToken))
         dwError = GetLastError();
     else if (IsServiceAccountToken(hClientToken))
         dwError = ERROR_ACCESS_DENIED;
-    else
-        dwError = OpenDesktopPath(DesktopPath, GRANT_WINSTA_ACCESS, GRANT_DESKTOP_ACCESS, &hWinSta, &hDesktop);
+    else if (!TokenHasObjectAccess(hWinSta, hClientToken, GRANT_WINSTA_ACCESS, &WinStaMapping) ||
+             !TokenHasObjectAccess(hDesktop, hClientToken, GRANT_DESKTOP_ACCESS, &DesktopMapping))
+        dwError = ERROR_ACCESS_DENIED;
 
     RpcRevertToSelf();
 
@@ -291,6 +399,7 @@ GrantDesktopAccess(
     _In_ handle_t hBinding,
     _In_ HANDLE hToken,
     _In_ PCWSTR DesktopPath,
+    _In_ DWORD SessionId,
     _Out_ PDWORD pdwError)
 {
     PDESKTOP_GRANT Grant = NULL;
@@ -319,7 +428,7 @@ GrantDesktopAccess(
     }
 
     EnterCriticalSection(&DesktopAccessLock);
-    dwError = CheckClientDesktopAccess(hBinding, DesktopPath);
+    dwError = CheckClientDesktopAccess(hBinding, DesktopPath, SessionId);
     if (dwError != ERROR_SUCCESS)
     {
         Grant = NULL;
@@ -329,7 +438,7 @@ GrantDesktopAccess(
     for (Entry = DesktopGrantList.Flink; Entry != &DesktopGrantList; Entry = Entry->Flink)
     {
         Grant = CONTAINING_RECORD(Entry, DESKTOP_GRANT, ListEntry);
-        if (EqualSid(Grant->Sid, Sid) && !_wcsicmp(Grant->Path, DesktopPath))
+        if (Grant->SessionId == SessionId && EqualSid(Grant->Sid, Sid) && !_wcsicmp(Grant->Path, DesktopPath))
         {
             Grant->Count++;
             dwError = ERROR_SUCCESS;
@@ -345,11 +454,12 @@ GrantDesktopAccess(
         goto done;
     }
     Grant->Count = 1;
+    Grant->SessionId = SessionId;
     Grant->Sid = (PSID)(Grant + 1);
     CopySid(SidLength, Grant->Sid, Sid);
     wcscpy(Grant->Path, DesktopPath);
 
-    dwError = OpenDesktopPath(DesktopPath, READ_CONTROL | WRITE_DAC | WINSTA_ENUMDESKTOPS, READ_CONTROL | WRITE_DAC,
+    dwError = OpenDesktopPath(DesktopPath, SessionId, READ_CONTROL | WRITE_DAC, READ_CONTROL | WRITE_DAC,
                               &hWinSta, &hDesktop);
     if (dwError == ERROR_SUCCESS)
         dwError = AllowSid(hWinSta, Sid, GRANT_WINSTA_ACCESS, &Grant->WinStaAdded);
@@ -390,7 +500,7 @@ ReleaseDesktopGrant(
         return;
     }
     RemoveEntryList(&Grant->ListEntry);
-    OpenDesktopPath(Grant->Path, READ_CONTROL | WRITE_DAC | WINSTA_ENUMDESKTOPS, READ_CONTROL | WRITE_DAC,
+    OpenDesktopPath(Grant->Path, Grant->SessionId, READ_CONTROL | WRITE_DAC, READ_CONTROL | WRITE_DAC,
                     &hWinSta, &hDesktop);
     if (hDesktop && Grant->DesktopAdded)
         RevokeSid(hDesktop, Grant->Sid);
@@ -884,7 +994,7 @@ SeclCreateProcessWithLogonW(
     StartupInfo.lpDesktop = pRequest->Desktop ? pRequest->Desktop : L"WinSta0\\Default";
     if (pRequest->dwDesktopInherited)
     {
-        Grant = GrantDesktopAccess(hBinding, hToken, StartupInfo.lpDesktop, &dwError);
+        Grant = GrantDesktopAccess(hBinding, hToken, StartupInfo.lpDesktop, SessionId, &dwError);
         if (Grant == NULL)
             WARN("Granting access to %S failed with Error %lu\n", StartupInfo.lpDesktop, dwError);
         dwError = ERROR_SUCCESS;
@@ -1471,7 +1581,7 @@ SeclCreateProcessElevatedW(
 
     Desktop = (pRequest->Desktop && pRequest->Desktop[0]) ? pRequest->Desktop : L"WinSta0\\Default";
     EnterCriticalSection(&DesktopAccessLock);
-    dwError = CheckClientDesktopAccess(hBinding, Desktop);
+    dwError = CheckClientDesktopAccess(hBinding, Desktop, SessionId);
     LeaveCriticalSection(&DesktopAccessLock);
     if (dwError != ERROR_SUCCESS)
     {
@@ -1525,7 +1635,7 @@ SeclCreateProcessElevatedW(
 
     if (pRequest->dwDesktopInherited)
     {
-        Grant = GrantDesktopAccess(hBinding, Linked.LinkedToken, Desktop, &dwError);
+        Grant = GrantDesktopAccess(hBinding, Linked.LinkedToken, Desktop, SessionId, &dwError);
         dwError = ERROR_SUCCESS;
     }
 
