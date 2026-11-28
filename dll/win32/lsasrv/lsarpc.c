@@ -2161,6 +2161,23 @@ done:
 }
 
 
+static
+NTSTATUS
+LsarpCopyCipherValue(
+    PLSAPR_CR_CIPHER_VALUE CipherValue,
+    PBYTE *Value,
+    PULONG ValueLength)
+{
+    *ValueLength = CipherValue->Length + sizeof(WCHAR);
+    *Value = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, *ValueLength);
+    if (*Value == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlCopyMemory(*Value, CipherValue->Buffer, CipherValue->Length);
+    return STATUS_SUCCESS;
+}
+
+
 /* Function 29 */
 NTSTATUS
 WINAPI
@@ -2194,8 +2211,9 @@ LsarSetSecret(
     if (EncryptedCurrentValue != NULL)
     {
         /* FIXME: Decrypt the current value */
-        CurrentValue = EncryptedCurrentValue->Buffer;
-        CurrentValueLength = EncryptedCurrentValue->MaximumLength;
+        Status = LsarpCopyCipherValue(EncryptedCurrentValue, &CurrentValue, &CurrentValueLength);
+        if (!NT_SUCCESS(Status))
+            goto done;
     }
 
     /* Set the current value */
@@ -2231,8 +2249,9 @@ LsarSetSecret(
     if (EncryptedOldValue != NULL)
     {
         /* FIXME: Decrypt the old value */
-        OldValue = EncryptedOldValue->Buffer;
-        OldValueLength = EncryptedOldValue->MaximumLength;
+        Status = LsarpCopyCipherValue(EncryptedOldValue, &OldValue, &OldValueLength);
+        if (!NT_SUCCESS(Status))
+            goto done;
     }
 
     /* Set the old value */
@@ -2257,6 +2276,12 @@ LsarSetSecret(
     }
 
 done:
+    if (CurrentValue != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentValue);
+
+    if (OldValue != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, OldValue);
+
     return Status;
 }
 
@@ -3558,21 +3583,10 @@ LsarStorePrivateData(
             goto done;
         }
 
-        /*
-         * FIXME: Decrypt data
-         * Only Length bytes arrive; store them with a terminator, the form the
-         * secret readers expect (they report the stored size less one WCHAR).
-         */
-        ValueLength = EncryptedData->Length + sizeof(WCHAR);
-        Value = midl_user_allocate(ValueLength);
-        if (Value == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
+        /* FIXME: Decrypt data */
+        Status = LsarpCopyCipherValue(EncryptedData, &Value, &ValueLength);
+        if (!NT_SUCCESS(Status))
             goto done;
-        }
-        if (EncryptedData->Length != 0)
-            RtlCopyMemory(Value, EncryptedData->Buffer, EncryptedData->Length);
-        *(UNALIGNED WCHAR *)(Value + EncryptedData->Length) = UNICODE_NULL;
 
         /* Get the current time */
         Status = NtQuerySystemTime(&Time);
@@ -3636,10 +3650,7 @@ LsarStorePrivateData(
 
 done:
     if (Value != NULL)
-    {
-        SecureZeroMemory(Value, ValueLength);
-        midl_user_free(Value);
-    }
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Value);
 
     if (SecretObject != NULL)
         LsapCloseDbObject(SecretObject);
@@ -3725,10 +3736,7 @@ LsarRetrievePrivateData(
     if (!NT_SUCCESS(Status))
         goto done;
 
-    /*
-     * Allocate the encrypted current value. Its Buffer is a separate block, as in
-     * LsarQuerySecret: the server stub frees the embedded pointer on its own.
-     */
+    /* Allocate a buffer for the encrypted current value */
     EncCurrentValue = midl_user_allocate(sizeof(LSAPR_CR_CIPHER_VALUE));
     if (EncCurrentValue == NULL)
     {
@@ -3737,8 +3745,8 @@ LsarRetrievePrivateData(
     }
 
     /* FIXME: Encrypt the current value */
-    EncCurrentValue->Length = (CurrentValueLength >= sizeof(WCHAR)) ? CurrentValueLength - sizeof(WCHAR) : 0;
-    EncCurrentValue->MaximumLength = CurrentValueLength;
+    EncCurrentValue->Length = (USHORT)(CurrentValueLength - sizeof(WCHAR));
+    EncCurrentValue->MaximumLength = (USHORT)CurrentValueLength;
     EncCurrentValue->Buffer = CurrentValue;
     CurrentValue = NULL;
 
@@ -3758,10 +3766,7 @@ done:
     }
 
     if (CurrentValue != NULL)
-    {
-        SecureZeroMemory(CurrentValue, CurrentValueLength);
         midl_user_free(CurrentValue);
-    }
 
     if (SecretObject != NULL)
         LsapCloseDbObject(SecretObject);
