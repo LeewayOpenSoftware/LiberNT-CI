@@ -2358,7 +2358,7 @@ LsarQuerySecret(
         }
 
         /* FIXME: Encrypt the current value */
-        EncCurrentValue->Length = (USHORT)(CurrentValueLength - sizeof(WCHAR));
+        EncCurrentValue->Length = (USHORT)((CurrentValueLength >= sizeof(WCHAR)) ? CurrentValueLength - sizeof(WCHAR) : 0);
         EncCurrentValue->MaximumLength = (USHORT)CurrentValueLength;
         EncCurrentValue->Buffer = (PBYTE)CurrentValue;
     }
@@ -2413,7 +2413,7 @@ LsarQuerySecret(
         }
 
         /* FIXME: Encrypt the old value */
-        EncOldValue->Length = (USHORT)(OldValueLength - sizeof(WCHAR));
+        EncOldValue->Length = (USHORT)((OldValueLength >= sizeof(WCHAR)) ? OldValueLength - sizeof(WCHAR) : 0);
         EncOldValue->MaximumLength = (USHORT)OldValueLength;
         EncOldValue->Buffer = (PBYTE)OldValue;
     }
@@ -3745,7 +3745,7 @@ LsarRetrievePrivateData(
     }
 
     /* FIXME: Encrypt the current value */
-    EncCurrentValue->Length = (USHORT)(CurrentValueLength - sizeof(WCHAR));
+    EncCurrentValue->Length = (USHORT)((CurrentValueLength >= sizeof(WCHAR)) ? CurrentValueLength - sizeof(WCHAR) : 0);
     EncCurrentValue->MaximumLength = (USHORT)CurrentValueLength;
     EncCurrentValue->Buffer = CurrentValue;
     CurrentValue = NULL;
