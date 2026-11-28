@@ -11,6 +11,11 @@
 #define REACTOS_STR_LEGAL_COPYRIGHT    "Copyright (C) 2026 Ahmed Arif"
 #define REACTOS_STR_ORIGINAL_FILENAME  "lntget.exe"
 #define REACTOS_STR_PRODUCT_NAME       "lntget"
+/* Our own module: pin the NT 10.0 file version (owner rule, 2026-11-28) */
+#define REACTOS_FILEVERSION         10,0,26100,1
+#define REACTOS_PRODUCTVERSION      10,0,26100,1
+#define REACTOS_STR_FILE_VERSION    "10.0.26100.1\0"
+#define REACTOS_STR_PRODUCT_VERSION "10.0.26100.1\0"
 #include <reactos/version.rc>
 
 #include <windef.h>
