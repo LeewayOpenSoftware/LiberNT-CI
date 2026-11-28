@@ -684,6 +684,36 @@ NTSTATUS WINAPI DisablePredefinedHandleTableInternal( HKEY hkey )
     return STATUS_SUCCESS;
 }
 
+#ifdef __REACTOS__
+/******************************************************************************
+ * MapPredefinedHandleInternal (kernelbase.@)
+ *
+ * Resolve a predefined key to the handle this process uses for it, so the
+ * advapi32 entry points share the one cache.
+ */
+NTSTATUS WINAPI MapPredefinedHandleInternal( HKEY hkey, HKEY *real_key )
+{
+    HKEY key = get_special_root_hkey( hkey );
+
+    if (!key) return STATUS_INVALID_HANDLE;
+    *real_key = key;
+    return STATUS_SUCCESS;
+}
+
+
+/******************************************************************************
+ * RegDisablePredefinedCacheEx (kernelbase.@)
+ */
+LSTATUS WINAPI RegDisablePredefinedCacheEx( void )
+{
+    ULONG_PTR key;
+
+    for (key = HandleToUlong(HKEY_SPECIAL_ROOT_FIRST); key <= HandleToUlong(HKEY_SPECIAL_ROOT_LAST); key++)
+        DisablePredefinedHandleTableInternal( (HKEY)key );
+    return ERROR_SUCCESS;
+}
+#endif
+
 
 /******************************************************************************
  * RegCreateKeyExW   (kernelbase.@)
@@ -820,6 +850,9 @@ LSTATUS WINAPI DECLSPEC_HOTPATCH RegOpenKeyExW( HKEY hkey, LPCWSTR name, DWORD o
     if (HandleToUlong(hkey) == HandleToUlong(HKEY_CLASSES_ROOT) && name && *name == '\\') name++;
 
     if (!retkey) return ERROR_INVALID_PARAMETER;
+#ifdef __REACTOS__
+    if (!hkey) return ERROR_INVALID_HANDLE;
+#endif
     *retkey = NULL;
     if (!(hkey = get_special_root_hkey( hkey ))) return ERROR_INVALID_HANDLE;
 #ifdef __REACTOS__
@@ -903,59 +936,15 @@ LSTATUS WINAPI DECLSPEC_HOTPATCH RegOpenKeyExA( HKEY hkey, LPCSTR name, DWORD op
 /******************************************************************************
  * RegOpenCurrentUser   (kernelbase.@)
  *
- * Get a handle to the HKEY_CURRENT_USER key for the user
- * the current thread is impersonating.
- *
- * PARAMS
- *  access [I] Desired access rights to the key
- *  retkey [O] Handle to the opened key
- *
- * RETURNS
- *  Success: ERROR_SUCCESS
- *  Failure: nonzero error code from Winerror.h
- *
- * FIXME
- *  This function is supposed to retrieve a handle to the
- *  HKEY_CURRENT_USER for the user the current thread is impersonating.
- *  Since Wine does not currently allow threads to impersonate other users,
- *  this stub should work fine.
+ * Get a handle to the HKEY_CURRENT_USER key of the user the current thread
+ * is impersonating, or of the process user.
  */
 LSTATUS WINAPI RegOpenCurrentUser( REGSAM access, PHKEY retkey )
 {
-    void *data[20];
-    TOKEN_USER *info = (TOKEN_USER *)data;
-    HANDLE token;
-    DWORD len = 0;
+    NTSTATUS status = RtlOpenCurrentUser( (ACCESS_MASK)access, (HANDLE *)retkey );
 
-    /* get current user SID */
-    if (OpenThreadToken( GetCurrentThread(), TOKEN_QUERY, FALSE, &token ))
-    {
-        len = sizeof(data);
-        if (!GetTokenInformation( token, TokenUser, info, len, &len )) len = 0;
-        CloseHandle( token );
-    }
-    if (!len)
-    {
-        ImpersonateSelf(SecurityIdentification);
-        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, FALSE, &token))
-        {
-            len = sizeof(data);
-            if (!GetTokenInformation( token, TokenUser, info, len, &len )) len = 0;
-            CloseHandle( token );
-        }
-        RevertToSelf();
-    }
-
-    if (len)
-    {
-        WCHAR buffer[200];
-        UNICODE_STRING string = { 0, sizeof(buffer), buffer };
-
-        RtlConvertSidToUnicodeString( &string, info->User.Sid, FALSE );
-        return RegOpenKeyExW( HKEY_USERS, string.Buffer, 0, access, retkey );
-    }
-
-    return RegOpenKeyExA( HKEY_CURRENT_USER, "", 0, access, retkey );
+    /* the error is returned, not set as the last error */
+    return status ? RtlNtStatusToDosError( status ) : ERROR_SUCCESS;
 }
 
 
@@ -2145,6 +2134,94 @@ LSTATUS WINAPI DECLSPEC_HOTPATCH RegQueryValueExA( HKEY hkey, LPCSTR name, LPDWO
     RtlFreeUnicodeString( &nameW );
     return RtlNtStatusToDosError(status);
 }
+
+
+#ifdef __REACTOS__
+/******************************************************************************
+ * RegQueryMultipleValuesA   (kernelbase.@)
+ */
+LSTATUS WINAPI RegQueryMultipleValuesA( HKEY hkey, PVALENTA val_list, DWORD num_vals,
+                                        LPSTR lpValueBuf, LPDWORD ldwTotsize )
+{
+    DWORD maxBytes = *ldwTotsize;
+    LPSTR bufptr = lpValueBuf;
+    LSTATUS status;
+    DWORD i;
+
+    if (maxBytes >= (1024*1024))
+        return ERROR_MORE_DATA;
+
+    *ldwTotsize = 0;
+
+    TRACE("(%p,%p,%ld,%p,%p=%ld)\n", hkey, val_list, num_vals, lpValueBuf, ldwTotsize, *ldwTotsize);
+
+    for (i = 0; i < num_vals; i++)
+    {
+        val_list[i].ve_valuelen = 0;
+        status = RegQueryValueExA( hkey, val_list[i].ve_valuename, NULL, NULL, NULL, &val_list[i].ve_valuelen );
+        if (status != ERROR_SUCCESS)
+            return status;
+
+        if (lpValueBuf != NULL && *ldwTotsize + val_list[i].ve_valuelen <= maxBytes)
+        {
+            status = RegQueryValueExA( hkey, val_list[i].ve_valuename, NULL, &val_list[i].ve_type,
+                                       (LPBYTE)bufptr, &val_list[i].ve_valuelen );
+            if (status != ERROR_SUCCESS)
+                return status;
+
+            val_list[i].ve_valueptr = (DWORD_PTR)bufptr;
+            bufptr += val_list[i].ve_valuelen;
+        }
+
+        *ldwTotsize += val_list[i].ve_valuelen;
+    }
+
+    return (lpValueBuf != NULL && *ldwTotsize <= maxBytes) ? ERROR_SUCCESS : ERROR_MORE_DATA;
+}
+
+
+/******************************************************************************
+ * RegQueryMultipleValuesW   (kernelbase.@)
+ */
+LSTATUS WINAPI RegQueryMultipleValuesW( HKEY hkey, PVALENTW val_list, DWORD num_vals,
+                                        LPWSTR lpValueBuf, LPDWORD ldwTotsize )
+{
+    DWORD maxBytes = *ldwTotsize;
+    LPSTR bufptr = (LPSTR)lpValueBuf;
+    LSTATUS status;
+    DWORD i;
+
+    if (maxBytes >= (1024*1024))
+        return ERROR_MORE_DATA;
+
+    *ldwTotsize = 0;
+
+    TRACE("(%p,%p,%ld,%p,%p=%ld)\n", hkey, val_list, num_vals, lpValueBuf, ldwTotsize, *ldwTotsize);
+
+    for (i = 0; i < num_vals; i++)
+    {
+        val_list[i].ve_valuelen = 0;
+        status = RegQueryValueExW( hkey, val_list[i].ve_valuename, NULL, NULL, NULL, &val_list[i].ve_valuelen );
+        if (status != ERROR_SUCCESS)
+            return status;
+
+        if (lpValueBuf != NULL && *ldwTotsize + val_list[i].ve_valuelen <= maxBytes)
+        {
+            status = RegQueryValueExW( hkey, val_list[i].ve_valuename, NULL, &val_list[i].ve_type,
+                                       (LPBYTE)bufptr, &val_list[i].ve_valuelen );
+            if (status != ERROR_SUCCESS)
+                return status;
+
+            val_list[i].ve_valueptr = (DWORD_PTR)bufptr;
+            bufptr += val_list[i].ve_valuelen;
+        }
+
+        *ldwTotsize += val_list[i].ve_valuelen;
+    }
+
+    return (lpValueBuf != NULL && *ldwTotsize <= maxBytes) ? ERROR_SUCCESS : ERROR_MORE_DATA;
+}
+#endif
 
 
 /******************************************************************************

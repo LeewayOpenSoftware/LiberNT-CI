@@ -1062,7 +1062,7 @@
 @ stdcall RegDeleteTreeW(long wstr) kernelbase.RegDeleteTreeW
 @ stdcall RegDeleteValueA(long str) kernelbase.RegDeleteValueA
 @ stdcall RegDeleteValueW(long wstr) kernelbase.RegDeleteValueW
-@ stdcall RegDisablePredefinedCacheEx() advapi32.RegDisablePredefinedCacheEx
+@ stdcall RegDisablePredefinedCacheEx() kernelbase.RegDisablePredefinedCacheEx
 @ stdcall RegEnumKeyExA(long long ptr ptr ptr ptr ptr ptr) kernelbase.RegEnumKeyExA
 @ stdcall RegEnumKeyExW(long long ptr ptr ptr ptr ptr ptr) kernelbase.RegEnumKeyExW
 @ stdcall RegEnumValueA(long long ptr ptr ptr ptr ptr ptr) kernelbase.RegEnumValueA
@@ -1076,7 +1076,7 @@
 @ stdcall RegLoadMUIStringA(long str str long ptr long str) kernelbase.RegLoadMUIStringA
 @ stdcall RegLoadMUIStringW(long wstr wstr long ptr long wstr) kernelbase.RegLoadMUIStringW
 @ stdcall RegNotifyChangeKeyValue(long long long long long) kernelbase.RegNotifyChangeKeyValue
-@ stdcall RegOpenCurrentUser(long ptr) advapi32.RegOpenCurrentUser
+@ stdcall RegOpenCurrentUser(long ptr) kernelbase.RegOpenCurrentUser
 @ stdcall RegOpenKeyExA(long str long long ptr) kernelbase.RegOpenKeyExA
 @ stdcall RegOpenKeyExW(long wstr long long ptr) kernelbase.RegOpenKeyExW
 @ stdcall RegOpenUserClassesRoot(ptr long long ptr) kernelbase.RegOpenUserClassesRoot
