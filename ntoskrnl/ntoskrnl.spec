@@ -3040,7 +3040,7 @@
 @ stdcall -arch=win64 RtlDeriveCapabilitySidsFromName(ptr ptr ptr)
 @ stdcall -arch=win64 RtlDrainNonVolatileFlush(ptr)
 @ stdcall -arch=win64 RtlEndStrongEnumerationHashTable(ptr ptr)
-@ stub -arch=win64 RtlEqualWnfChangeStamps
+@ stdcall -arch=win64 RtlEqualWnfChangeStamps(long long)
 @ stdcall RtlEthernetAddressToStringA(ptr ptr)
 @ stdcall RtlEthernetAddressToStringW(ptr ptr)
 @ stdcall RtlEthernetStringToAddressA(str ptr ptr)

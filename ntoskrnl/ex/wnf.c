@@ -1231,6 +1231,15 @@ ExpWnfReadChangeStamp(PWNF_NAME_INSTANCE Instance)
     return ChangeStamp;
 }
 
+BOOLEAN
+NTAPI
+RtlEqualWnfChangeStamps(
+    _In_ ULONG ChangeStampA,
+    _In_ ULONG ChangeStampB)
+{
+    return ChangeStampA == ChangeStampB;
+}
+
 /* SYSTEM CALLS **************************************************************/
 
 NTSTATUS
