@@ -433,6 +433,12 @@ PUBLIC @\Name\()@4
         /* Keep interrupts disabled until the sti / sysexit */
         and byte ptr [esp - OffsetEsp + KTRAP_FRAME_EFLAGS + 1], NOT (EFLAGS_INTERRUPT_MASK / HEX(100))
 
+    elseif (Flags AND KI_EXIT_IRET)
+
+        /* ECX and EDX are not restored: do not hand kernel values to user mode */
+        xor ecx, ecx
+        xor edx, edx
+
     endif
 
     if (Flags AND KI_RESTORE_SEGMENTS)
