@@ -13,8 +13,8 @@ set(ICU_PAYLOAD_TOOLCHAIN "llvm-mingw-20260616")
 set(ICU_PAYLOAD_EXPORT_COUNT 1560)
 set(ICU_PAYLOAD_MIN_SIZE 20000000)
 set(ICU_PAYLOAD_SHA256_arm64 "9d5d74e3f85066116953d168303d0577e2a218bfc48ed12b003fb9339906e8c8")
-set(ICU_PAYLOAD_SHA256_amd64 "67ee365167f9394e41354221a7499ea2cc52a545b5d0c1250a96cc1c1403e275")
-set(ICU_PAYLOAD_SHA256_i386 "bb2057ed660e78538afc28bb39904ec72ecf3279375840ff88f4751aacd5b2bc")
+set(ICU_PAYLOAD_SHA256_amd64 "5c583b89b122298d6e9765a2537ad30dea7327a1a1ac13a62ab9048aa67f53aa")
+set(ICU_PAYLOAD_SHA256_i386 "fe20c270f6a464309844ba4a79203cb0b8aa70d61f0bfc15ffcf46a39d60492e")
 set(ICU_PAYLOAD "" CACHE FILEPATH "Local native ICU payload .zip used instead of downloading the release asset")
 set(ICU_WOW64_PAYLOAD "" CACHE FILEPATH "Local i386 ICU payload .zip for SysWOW64")
 
@@ -106,6 +106,7 @@ function(_libernt_prepare_icu_payload payload_arch local_payload output_dll outp
         "  \"arch\": \"${payload_arch}\",\n"
         "  \"icu\": \"${ICU_PAYLOAD_VERSION}\",\n"
         "  \"license\": \"Unicode-DFS-2016\",\n"
+        "  \"third_party_notices\": \"ICU-LICENSE\",\n"
         "  \"source_tag\": \"${ICU_PAYLOAD_SOURCE_TAG}\",\n"
         "  \"source_url\": \"${ICU_PAYLOAD_SOURCE_URL}\",\n"
         "  \"source_sha256\": \"${ICU_PAYLOAD_SOURCE_SHA256}\",\n"

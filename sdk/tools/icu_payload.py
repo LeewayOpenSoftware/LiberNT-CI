@@ -148,6 +148,7 @@ def write_zip(root, arch, release, output):
             "arch": arch,
             "icu": ICU_VERSION,
             "license": "Unicode-DFS-2016",
+            "third_party_notices": "ICU-LICENSE",
             "source": {
                 "tag": ICU_SOURCE_TAG,
                 "url": ICU_SOURCE,
