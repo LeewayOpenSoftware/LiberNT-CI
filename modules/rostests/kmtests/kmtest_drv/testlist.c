@@ -155,6 +155,7 @@ KMT_TESTFUNC Test_ExSystemInformation;
 KMT_TESTFUNC Test_ExSystemTimeCallback;
 KMT_TESTFUNC Test_ExTimer;
 KMT_TESTFUNC Test_ExUuid;
+KMT_TESTFUNC Test_ExWnfChangeStamps;
 KMT_TESTFUNC Test_CcLazyWriter;
 KMT_TESTFUNC Test_FsRtlDissect;
 KMT_TESTFUNC Test_FsRtlExpression;
@@ -637,6 +638,7 @@ const KMT_TEST TestList[] =
     { "-ExTimerInvalidAttributes",           Test_ExTimerInvalidAttributes },
     { "-ExTimerCombinedAttributes",          Test_ExTimerCombinedAttributes },
     { "ExTimeZone",                         Test_ExTimeZone },
+    { "ExWnfChangeStamps",                  Test_ExWnfChangeStamps },
     { "ExHeadless",                         Test_ExHeadless },
     { "ExLicenseDif",                       Test_ExLicenseDif },
     { "ExResource",                         Test_ExResource },
