@@ -253,6 +253,10 @@ OpenDesktopPath(
         DesktopName = DesktopPath;
     }
 
+    /* One window station and one desktop below it, nothing nested */
+    if (WinStaName[0] == UNICODE_NULL || DesktopName[0] == UNICODE_NULL || wcschr(DesktopName, L'\\'))
+        return ERROR_INVALID_PARAMETER;
+
     if (SessionId != 0)
     {
         if (FAILED(StringCchPrintfW(WinStaPath, ARRAYSIZE(WinStaPath),
@@ -336,8 +340,10 @@ TokenHasObjectAccess(
     BOOL Status = FALSE;
     BOOL Result = FALSE;
 
+    /* The label makes AccessCheck apply the object's integrity policy to the token, as an open would */
     if (GetSecurityInfo(hObject, SE_WINDOW_OBJECT,
-                        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+                            LABEL_SECURITY_INFORMATION,
                         NULL, NULL, NULL, NULL, &SecurityDescriptor) != ERROR_SUCCESS)
         return FALSE;
 
