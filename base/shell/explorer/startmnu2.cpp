@@ -2941,22 +2941,35 @@ public:
         bHandled = FALSE; /* a broadcast: let default processing run too */
 
         int iNewDpi = (int)ShellGetDpiForWindow(m_hWnd);
-        if (iNewDpi <= 0 || iNewDpi == m_iDpi)
+        if (iNewDpi <= 0)
+            return 0;
+        /* A resolution or monitor change at the same DPI still has to
+           re-fit an open menu; only the fonts can be kept. */
+        if (iNewDpi == m_iDpi && !IsWindowVisible())
             return 0;
 
-        m_iDpi = iNewDpi;
+        if (iNewDpi != m_iDpi)
+        {
+            m_iDpi = iNewDpi;
 
-        DestroyFonts();
-        BuildFonts();
-        if (m_hwndEdit)
-            ::SendMessageW(m_hwndEdit, WM_SETFONT, (WPARAM)m_hFont, TRUE);
-        m_UserPic.m_iDpi = m_iDpi;
+            DestroyFonts();
+            BuildFonts();
+            if (m_hwndEdit)
+                ::SendMessageW(m_hwndEdit, WM_SETFONT, (WPARAM)m_hFont, TRUE);
+            m_UserPic.m_iDpi = m_iDpi;
+        }
 
         if (IsWindowVisible())
         {
-            /* Same fit as Popup: at the new scale the menu may no longer fit
-               the screen, and the layout follows m_size. */
+            /* Same fit as Popup: the menu may no longer fit the screen, and
+               the layout follows m_size.  The taskbar may have moved or
+               changed height, so take the Start button rectangle again. */
+            HWND hwndStart = m_hwndTray ? ::GetDlgItem(m_hwndTray, IDC_STARTBTN) : NULL;
+            RECT rcBtn;
             int x, y, w, h;
+
+            if (hwndStart && ::GetWindowRect(hwndStart, &rcBtn))
+                m_rcBtn = rcBtn;
             ComputePlacement(&x, &y, &w, &h);
             m_ptFinal.x = x;
             m_ptFinal.y = y;
