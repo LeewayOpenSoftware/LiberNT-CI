@@ -2566,19 +2566,27 @@ PsCheckImageLoadPolicy(
             return STATUS_SUCCESS;
         if (NT_SUCCESS(RtlGetSaclSecurityDescriptor(SecurityDescriptor, &SaclPresent, &Sacl, &SaclDefaulted)) && SaclPresent && Sacl)
         {
-            for (Index = 0; Index < Sacl->AceCount; Index++)
+            /* The descriptor comes from the file system, so its label must be proven well formed */
+            if (!RtlValidAcl(Sacl))
             {
-                if (!NT_SUCCESS(RtlGetAce(Sacl, Index, (PVOID*)&Ace))) break;
-                if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
-                Sid = &((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart;
-                Rid = (*RtlSubAuthorityCountSid(Sid) != 0) ?
-                      *RtlSubAuthoritySid(Sid, *RtlSubAuthorityCountSid(Sid) - 1) :
-                      SECURITY_MANDATORY_UNTRUSTED_RID;
-                if (Rid < SECURITY_MANDATORY_MEDIUM_RID)
+                Status = STATUS_ACCESS_DENIED;
+            }
+            else
+            {
+                for (Index = 0; Index < Sacl->AceCount; Index++)
                 {
-                    Status = STATUS_ACCESS_DENIED;
+                    if (!NT_SUCCESS(RtlGetAce(Sacl, Index, (PVOID*)&Ace))) break;
+                    if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
+                    Sid = &((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->SidStart;
+                    Rid = (*RtlSubAuthorityCountSid(Sid) != 0) ?
+                          *RtlSubAuthoritySid(Sid, *RtlSubAuthorityCountSid(Sid) - 1) :
+                          SECURITY_MANDATORY_UNTRUSTED_RID;
+                    if (Rid < SECURITY_MANDATORY_MEDIUM_RID)
+                    {
+                        Status = STATUS_ACCESS_DENIED;
+                    }
+                    break;
                 }
-                break;
             }
         }
         ObReleaseObjectSecurity(SecurityDescriptor, MemoryAllocated);

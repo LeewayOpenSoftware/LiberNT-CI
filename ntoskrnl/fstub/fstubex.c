@@ -830,7 +830,7 @@ FstubReadHeaderEFI(IN PDISK_INFORMATION Disk,
 {
     NTSTATUS Status;
     PUCHAR Sector = NULL;
-    ULONGLONG StartingSector;
+    ULONGLONG StartingSector, EntrySectors, ArrayFloor, ArrayLimit;
     PEFI_PARTITION_HEADER EFIHeader;
     ULONG i, HeaderCRC32, PreviousCRC32, SectoredPartitionEntriesSize, LonelyPartitions;
 
@@ -905,6 +905,27 @@ FstubReadHeaderEFI(IN PDISK_INFORMATION Disk,
                                      sizeof(PARTITION_INFORMATION_EX))
     {
         DPRINT("EFI::Invalid partition entry array!\n");
+        return STATUS_DISK_CORRUPT_ERROR;
+    }
+
+    /* The array must lie where the layout puts it: before the usable area for the
+     * primary header, and between the usable area and the header for the backup */
+    EntrySectors = ((ULONGLONG)EFIHeader->NumberOfEntries * PARTITION_ENTRY_SIZE + Disk->SectorSize - 1) / Disk->SectorSize;
+    if (ReadBackupTable)
+    {
+        ArrayFloor = (EFIHeader->LastUsableLBA < StartingSector) ? EFIHeader->LastUsableLBA + 1 : StartingSector;
+        ArrayLimit = StartingSector;
+    }
+    else
+    {
+        ArrayFloor = StartingSector + 1;
+        ArrayLimit = (EFIHeader->FirstUsableLBA <= Disk->SectorCount) ? EFIHeader->FirstUsableLBA : 0;
+    }
+    if (EFIHeader->PartitionEntryLBA < ArrayFloor ||
+        EFIHeader->PartitionEntryLBA > ArrayLimit ||
+        EntrySectors > ArrayLimit - EFIHeader->PartitionEntryLBA)
+    {
+        DPRINT("EFI::Partition entry array outside the disk layout!\n");
         return STATUS_DISK_CORRUPT_ERROR;
     }
 
