@@ -1,8 +1,19 @@
-#define WINE_FILEDESCRIPTION_STR "Orosi Wallpaper Host"
-#define WINE_FILENAME_STR "wallpaperhost.exe"
-#define WINE_FILEVERSION 10,0,26100,1
-#define WINE_FILEVERSION_STR "10.0.26100.1"
-#define WINE_PRODUCTVERSION 10,0,26100,1
-#define WINE_PRODUCTVERSION_STR "10.0.26100.1"
+/*
+ * PROJECT:     Orosi Wallpaper Host
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Version resource for wallpaperhost.exe
+ * COPYRIGHT:   Copyright 2026 Leeway Open Software
+ */
 
-#include "wine/wine_common_ver.rc"
+/* Our own executable: brand it through the central Orosi/Leeway version
+ * resource, not the Wine template (which credits ReactOS/Wine). The NT 10.0
+ * number is pinned so it is unchanged by the switch. */
+#define REACTOS_FILEVERSION         10,0,26100,1
+#define REACTOS_PRODUCTVERSION      10,0,26100,1
+#define REACTOS_STR_FILE_VERSION    "10.0.26100.1\0"
+#define REACTOS_STR_PRODUCT_VERSION "10.0.26100.1\0"
+#define REACTOS_STR_FILE_DESCRIPTION  "Orosi Wallpaper Host"
+#define REACTOS_STR_INTERNAL_NAME     "wallpaperhost"
+#define REACTOS_STR_ORIGINAL_FILENAME "wallpaperhost.exe"
+
+#include <reactos/version.rc>
