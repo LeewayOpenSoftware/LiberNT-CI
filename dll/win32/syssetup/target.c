@@ -678,15 +678,17 @@ WriteTargetLogon(
     return ERROR_SUCCESS;
 }
 
-/* F4 post-check: a fresh target install must leave at least one enabled
- * account-domain administrator that is not the built-in Administrator.
- * When one exists, RID 500 - which a fresh install carries enabled with
- * a blank password and which the target path otherwise never retires -
- * is disabled; when none exists, re-enable RID 500 and report instead
- * of leaving an unrecoverable machine. Everything is identified by SID
- * or RID. */
+/* The walk EnsureTargetAdministrator and the first-boot wizard share: is there
+ * an enabled user of the account domain, other than RID 500, among the members
+ * of BUILTIN\Administrators? The SAM server and account-domain handles are
+ * handed back to the caller, who closes them; a failure before the walk is
+ * reported as a Win32 error and leaves *Found FALSE. Everything is identified
+ * by SID or RID. */
 static DWORD
-EnsureTargetAdministrator(VOID)
+FindOwnAdministrator(
+    _Out_ PBOOLEAN Found,
+    _Out_ SAM_HANDLE *ServerHandleOut,
+    _Out_ SAM_HANDLE *AccountDomainHandleOut)
 {
     LSA_OBJECT_ATTRIBUTES ObjectAttributes;
     LSA_HANDLE PolicyHandle = NULL;
@@ -704,9 +706,11 @@ EnsureTargetAdministrator(VOID)
     UCHAR DomainSubAuthorityCount;
     NTSTATUS Status;
     DWORD Result = ERROR_SUCCESS;
-    BOOLEAN FoundAdmin = FALSE;
-    BOOLEAN ReEnabled = FALSE;
     SID_IDENTIFIER_AUTHORITY NtAuthority = SECURITY_NT_AUTHORITY;
+
+    *Found = FALSE;
+    *ServerHandleOut = NULL;
+    *AccountDomainHandleOut = NULL;
 
     memset(&ObjectAttributes, 0, sizeof(ObjectAttributes));
     Status = LsaOpenPolicy(NULL, &ObjectAttributes,
@@ -720,7 +724,7 @@ EnsureTargetAdministrator(VOID)
     if (!NT_SUCCESS(Status) || AccountDomain == NULL)
     {
         Result = ERROR_INVALID_DATA;
-        goto ReEnable;
+        goto done;
     }
 
     Status = SamConnect(NULL, &ServerHandle,
@@ -729,7 +733,7 @@ EnsureTargetAdministrator(VOID)
     if (!NT_SUCCESS(Status))
     {
         Result = RtlNtStatusToDosError(Status);
-        goto ReEnable;
+        goto done;
     }
 
     Status = SamOpenDomain(ServerHandle, DOMAIN_LOOKUP,
@@ -737,7 +741,7 @@ EnsureTargetAdministrator(VOID)
     if (!NT_SUCCESS(Status))
     {
         Result = RtlNtStatusToDosError(Status);
-        goto ReEnable;
+        goto done;
     }
 
     Status = RtlAllocateAndInitializeSid(&NtAuthority, 1,
@@ -747,7 +751,7 @@ EnsureTargetAdministrator(VOID)
     if (!NT_SUCCESS(Status))
     {
         Result = RtlNtStatusToDosError(Status);
-        goto ReEnable;
+        goto done;
     }
 
     Status = SamOpenDomain(ServerHandle, DOMAIN_LOOKUP, BuiltinSid,
@@ -755,7 +759,7 @@ EnsureTargetAdministrator(VOID)
     if (!NT_SUCCESS(Status))
     {
         Result = RtlNtStatusToDosError(Status);
-        goto ReEnable;
+        goto done;
     }
 
     Status = SamOpenAlias(BuiltinHandle, ALIAS_READ, DOMAIN_ALIAS_RID_ADMINS,
@@ -763,17 +767,18 @@ EnsureTargetAdministrator(VOID)
     if (!NT_SUCCESS(Status))
     {
         Result = RtlNtStatusToDosError(Status);
-        goto ReEnable;
+        goto done;
     }
 
     Status = SamGetMembersInAlias(AliasHandle, &MemberSids, &MemberCount);
     if (!NT_SUCCESS(Status))
     {
         Result = RtlNtStatusToDosError(Status);
-        goto ReEnable;
+        goto done;
     }
 
     DomainSubAuthorityCount = *RtlSubAuthorityCountSid(AccountDomain->DomainSid);
+
     for (i = 0; i < MemberCount; i++)
     {
         BYTE ExpectedSidBuffer[SECURITY_MAX_SID_SIZE];
@@ -802,26 +807,81 @@ EnsureTargetAdministrator(VOID)
                              Rid, &UserHandle);
         if (!NT_SUCCESS(Status))
             continue;
+
         Status = SamQueryInformationUser(UserHandle,
                                          UserControlInformation,
                                          (PVOID *)&ControlInfo);
         if (NT_SUCCESS(Status))
         {
             if (!(ControlInfo->UserAccountControl & USER_ACCOUNT_DISABLED))
-            {
-                FoundAdmin = TRUE;
-                SamFreeMemory(ControlInfo);
-                ControlInfo = NULL;
-                SamCloseHandle(UserHandle);
-                UserHandle = NULL;
-                break;
-            }
+                *Found = TRUE;
             SamFreeMemory(ControlInfo);
             ControlInfo = NULL;
         }
         SamCloseHandle(UserHandle);
         UserHandle = NULL;
+        if (*Found)
+            break;
     }
+
+done:
+    if (MemberSids != NULL)
+        SamFreeMemory(MemberSids);
+    if (AliasHandle != NULL)
+        SamCloseHandle(AliasHandle);
+    if (BuiltinHandle != NULL)
+        SamCloseHandle(BuiltinHandle);
+    if (BuiltinSid != NULL)
+        RtlFreeSid(BuiltinSid);
+    if (AccountDomain != NULL)
+        LsaFreeMemory(AccountDomain);
+    *ServerHandleOut = ServerHandle;
+    *AccountDomainHandleOut = AccountDomainHandle;
+    return Result;
+}
+
+/* Whether the machine already has an enabled administrator of its own, other
+ * than the built-in one. The first-boot wizard asks this to know that the
+ * first boot is over. */
+BOOL
+WINAPI
+SetupHasAdministratorAccount(VOID)
+{
+    SAM_HANDLE ServerHandle = NULL;
+    SAM_HANDLE AccountDomainHandle = NULL;
+    BOOLEAN Found = FALSE;
+
+    if (FindOwnAdministrator(&Found, &ServerHandle, &AccountDomainHandle) != ERROR_SUCCESS)
+        Found = FALSE;
+    if (AccountDomainHandle != NULL)
+        SamCloseHandle(AccountDomainHandle);
+    if (ServerHandle != NULL)
+        SamCloseHandle(ServerHandle);
+    return Found;
+}
+
+/* F4 post-check: a fresh target install must leave at least one enabled
+ * account-domain administrator that is not the built-in Administrator.
+ * When one exists, RID 500 - which a fresh install carries enabled with
+ * a blank password and which the target path otherwise never retires -
+ * is disabled; when none exists, re-enable RID 500 and report instead
+ * of leaving an unrecoverable machine. Everything is identified by SID
+ * or RID. */
+static DWORD
+EnsureTargetAdministrator(VOID)
+{
+    SAM_HANDLE ServerHandle = NULL;
+    SAM_HANDLE AccountDomainHandle = NULL;
+    SAM_HANDLE UserHandle = NULL;
+    PUSER_CONTROL_INFORMATION ControlInfo = NULL;
+    NTSTATUS Status;
+    DWORD Result;
+    BOOLEAN FoundAdmin = FALSE;
+    BOOLEAN ReEnabled = FALSE;
+
+    Result = FindOwnAdministrator(&FoundAdmin, &ServerHandle, &AccountDomainHandle);
+    if (Result != ERROR_SUCCESS)
+        goto ReEnable;
 
     if (FoundAdmin)
     {
@@ -896,24 +956,14 @@ ReEnable:
     }
 
 done:
-    if (MemberSids != NULL)
-        SamFreeMemory(MemberSids);
     if (ControlInfo != NULL)
         SamFreeMemory(ControlInfo);
     if (UserHandle != NULL)
         SamCloseHandle(UserHandle);
-    if (AliasHandle != NULL)
-        SamCloseHandle(AliasHandle);
-    if (BuiltinHandle != NULL)
-        SamCloseHandle(BuiltinHandle);
     if (AccountDomainHandle != NULL)
         SamCloseHandle(AccountDomainHandle);
     if (ServerHandle != NULL)
         SamCloseHandle(ServerHandle);
-    if (BuiltinSid != NULL)
-        RtlFreeSid(BuiltinSid);
-    if (AccountDomain != NULL)
-        LsaFreeMemory(AccountDomain);
     return ERROR_SUCCESS;
 }
 #ifdef LIBERNT_ACCEPTANCE_HOOKS

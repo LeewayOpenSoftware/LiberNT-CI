@@ -52,6 +52,7 @@
 @ stub SetupGetProductType
 @ stub SetupGetSetupInfo
 @ stub SetupGetValidEula
+@ stdcall SetupHasAdministratorAccount()
 @ stdcall SetupInfObjectInstallActionW() SETUPAPI.InstallHinfSectionW
 @ stub SetupInstallCatalog
 @ stub SetupMapTapiToIso
