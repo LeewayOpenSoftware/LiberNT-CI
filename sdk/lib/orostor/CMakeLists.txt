@@ -7,6 +7,7 @@ list(APPEND SOURCE
     health.cpp
     layout.cpp
     partops.cpp
+    vhdx.cpp
     volops.cpp
     watcher.cpp
     orobroker.h
