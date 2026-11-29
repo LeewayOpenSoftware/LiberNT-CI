@@ -191,6 +191,31 @@ jobs:
         . "$HOME/.local/opt/rosbe/rosbe-env.sh"
         ninja -C ${{steps.configure.outputs.outdir}} bootcd liberntimg liberntvhd -k0
 
+    - name: Stage only - cppcheck of the changed sources with the build compdb
+      if: ${{ always() && matrix.compiler == 'clang' }}
+      continue-on-error: true
+      run: |
+        . "$HOME/.local/opt/rosbe/rosbe-env.sh"
+        OUT=${{steps.configure.outputs.outdir}}
+        ninja -C "$OUT" -t compdb > "$OUT/compile_commands.json"
+        sudo apt-get install -y -qq cppcheck >/dev/null
+        cppcheck --version
+        cppcheck --project="$OUT/compile_commands.json" --file-filter='*/drivers/storage/partmgr/*' \
+          --enable=warning,style,performance,portability --inline-suppr -j4 \
+          --output-file=cppcheck-partmgr.txt 2>/dev/null || true
+        cp "$OUT/compile_commands.json" compile_commands.json
+        echo "== cppcheck findings:"; cat cppcheck-partmgr.txt
+
+    - name: Upload the stage cppcheck report and compdb
+      if: ${{ always() && matrix.compiler == 'clang' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: cppcheck-partmgr-${{matrix.arch}}
+        path: |
+          cppcheck-partmgr.txt
+          compile_commands.json
+
     - name: Check the LRM-RS kernel exports (special pool routed through Rust)
       if: ${{ env.LRM_RS == 'ON' }}
       run: |
