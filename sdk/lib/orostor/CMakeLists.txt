@@ -8,6 +8,7 @@ list(APPEND SOURCE
     images.cpp
     layout.cpp
     partops.cpp
+    vdisk.cpp
     vhdx.cpp
     volops.cpp
     watcher.cpp
