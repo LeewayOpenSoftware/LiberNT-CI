@@ -877,7 +877,6 @@ NTAPI
 SmpCreateEmergencyPagingFile(VOID)
 {
     PSMP_PAGEFILE_DESCRIPTOR Descriptor;
-    WCHAR Buffer[32];
 
     /* Allocate a descriptor */
     Descriptor = RtlAllocateHeap(RtlGetProcessHeap(),
@@ -888,12 +887,14 @@ SmpCreateEmergencyPagingFile(VOID)
     /* Initialize it */
     RtlInitUnicodeString(&Descriptor->Token, NULL);
 
-    /* Copy the default pagefile name */
-    ASSERT(sizeof(Buffer) >= sizeof(STANDARD_PAGING_FILE_NAME));
-    wcscpy(Buffer, STANDARD_PAGING_FILE_NAME);
+    /* Copy the default pagefile name (on the heap: the descriptor outlives this call) */
+    if (!RtlCreateUnicodeString(&Descriptor->Name, STANDARD_PAGING_FILE_NAME))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Descriptor);
+        return STATUS_NO_MEMORY;
+    }
 
     /* Fill the rest of the descriptor out */
-    RtlInitUnicodeString(&Descriptor->Name, Buffer);
     Descriptor->Name.Buffer[STANDARD_DRIVE_LETTER_OFFSET] = '?';
     Descriptor->Flags |= SMP_PAGEFILE_SYSTEM_MANAGED |
                          SMP_PAGEFILE_EMERGENCY |
@@ -1099,6 +1100,91 @@ SmpCreateVolumeDescriptors(VOID)
     return STATUS_SUCCESS;
 }
 
+/*
+ * Win11's Session Manager records the paging files it brought up in
+ * Memory Management\ExistingPageFiles, a REG_MULTI_SZ of their NT paths
+ * (\??\C:\pagefile.sys); an empty list when none exists.
+ */
+static
+VOID
+SmpWriteExistingPageFiles(VOID)
+{
+    NTSTATUS Status;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName, ValueName;
+    HANDLE KeyHandle;
+    PLIST_ENTRY NextEntry;
+    PSMP_PAGEFILE_DESCRIPTOR Descriptor;
+    PWCHAR Buffer, Ptr;
+    ULONG Length;
+
+    /* Size the list: every created pagefile's name, each NUL-terminated, plus the final NUL */
+    Length = sizeof(UNICODE_NULL);
+    for (NextEntry = SmpPagingFileDescriptorList.Flink;
+         NextEntry != &SmpPagingFileDescriptorList;
+         NextEntry = NextEntry->Flink)
+    {
+        Descriptor = CONTAINING_RECORD(NextEntry, SMP_PAGEFILE_DESCRIPTOR, Entry);
+        if (Descriptor->Flags & SMP_PAGEFILE_CREATED)
+            Length += Descriptor->Name.Length + sizeof(UNICODE_NULL);
+    }
+
+    /* An empty REG_MULTI_SZ is two NULs */
+    if (Length == sizeof(UNICODE_NULL))
+        Length += sizeof(UNICODE_NULL);
+
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Length);
+    if (!Buffer)
+    {
+        DPRINT1("SMSS:PFILE: Failed to allocate the ExistingPageFiles buffer (%lu bytes)\n",
+                Length);
+        return;
+    }
+
+    /* Copy the names in the order they were created */
+    Ptr = Buffer;
+    for (NextEntry = SmpPagingFileDescriptorList.Flink;
+         NextEntry != &SmpPagingFileDescriptorList;
+         NextEntry = NextEntry->Flink)
+    {
+        Descriptor = CONTAINING_RECORD(NextEntry, SMP_PAGEFILE_DESCRIPTOR, Entry);
+        if (Descriptor->Flags & SMP_PAGEFILE_CREATED)
+        {
+            RtlCopyMemory(Ptr, Descriptor->Name.Buffer, Descriptor->Name.Length);
+            Ptr += Descriptor->Name.Length / sizeof(WCHAR);
+            *Ptr++ = UNICODE_NULL;
+        }
+    }
+
+    /* Write the value */
+    RtlInitUnicodeString(&KeyName,
+                         L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\"
+                         L"Session Manager\\Memory Management");
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = NtOpenKey(&KeyHandle, KEY_SET_VALUE, &ObjectAttributes);
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitUnicodeString(&ValueName, L"ExistingPageFiles");
+        Status = NtSetValueKey(KeyHandle,
+                               &ValueName,
+                               0,
+                               REG_MULTI_SZ,
+                               Buffer,
+                               Length);
+        NtClose(KeyHandle);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("SMSS:PFILE: Failed to write ExistingPageFiles (status %X)\n", Status);
+    }
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+}
+
 NTSTATUS
 NTAPI
 SmpCreatePagingFiles(VOID)
@@ -1115,6 +1201,7 @@ SmpCreatePagingFiles(VOID)
         /* The list should be empty -- nothing to do */
         ASSERT(IsListEmpty(&SmpPagingFileDescriptorList));
         DPRINT1("SMSS:PFILE: No paging file was requested\n");
+        SmpWriteExistingPageFiles();
         return STATUS_SUCCESS;
     }
 
@@ -1130,6 +1217,7 @@ SmpCreatePagingFiles(VOID)
 
     if (IsListEmpty(&SmpVolumeDescriptorList))
     {
+        SmpWriteExistingPageFiles();
         return STATUS_SUCCESS;
     }
 
@@ -1200,6 +1288,9 @@ SmpCreatePagingFiles(VOID)
         DPRINT1("SMSS:PFILE: Creating emergency paging file.\n");
         Status = SmpCreateEmergencyPagingFile();
     }
+
+    /* Record what exists now, for whoever reads Memory Management */
+    SmpWriteExistingPageFiles();
 
     /* All done */
     return Status;
