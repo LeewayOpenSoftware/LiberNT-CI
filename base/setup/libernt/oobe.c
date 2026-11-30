@@ -32,6 +32,10 @@ SetAccountsDomainSid(
     PSID DomainSid,
     LPCWSTR DomainName);
 
+BOOL
+WINAPI
+SetupHasAdministratorAccount(VOID);
+
 HANDLE ProcessHeap;
 SETUPDATA SetupData;
 
@@ -1363,6 +1367,17 @@ wWinMain(
 
     if (!ComponentsOnly)
     {
+        /* Once the machine has an administrator of its own, the first boot is over for good, as
+           Win11's once-per-machine OOBE: the wizard does not come back on another account's first
+           logon (the Run value is already gone, and the wizard is not re-armed below) */
+        if (SetupHasAdministratorAccount())
+        {
+            DPRINT1("First-boot setup is over: the machine has an administrator account\n");
+            if (SUCCEEDED(hrCom))
+                CoUninitialize();
+            return OOBE_SKIPPED;
+        }
+
         FirstPage = (RunExpandStorage(L"/n") == ERROR_SUCCESS) ? 0 : 1;
         DPRINT1("Storage expansion %s\n", FirstPage == 0 ? "offered" : "not offered");
         RunSetupFrame(&SetupData, &OobePages[FirstPage], ARRAYSIZE(OobePages) - FirstPage);

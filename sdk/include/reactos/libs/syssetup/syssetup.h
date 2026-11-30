@@ -74,6 +74,11 @@ SetAccountsDomainSid(
     PSID DomainSid,
     LPCWSTR DomainName);
 
+/* TRUE when the machine has an enabled administrator of its own, other than the built-in one */
+BOOL
+WINAPI
+SetupHasAdministratorAccount(VOID);
+
 /* Log File APIs */
 
 BOOL WINAPI
