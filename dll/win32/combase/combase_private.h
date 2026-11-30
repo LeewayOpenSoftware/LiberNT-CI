@@ -148,6 +148,14 @@ void com_security_init_default(void);
 void com_security_reset(void);
 WCHAR *com_security_token_user(HANDLE token);
 BOOL com_call_security_enabled(void);
+HRESULT com_access_validate(PSECURITY_DESCRIPTOR sd, DWORD capabilities, void **object,
+                            PSECURITY_DESCRIPTOR *prepared);
+void com_access_free(PSECURITY_DESCRIPTOR prepared);
+void *com_access_set(PSECURITY_DESCRIPTOR sd, DWORD capabilities, void *object, PSECURITY_DESCRIPTOR prepared);
+void *com_access_set_default(void);
+void *com_access_reset(void);
+void com_access_release(void *object);
+HRESULT com_access_check(RPC_BINDING_HANDLE binding);
 HRESULT rpc_channel_set_imp_level(IRpcChannelBuffer *chan, DWORD imp_level);
 #endif
 HRESULT rpc_register_interface(REFIID riid);

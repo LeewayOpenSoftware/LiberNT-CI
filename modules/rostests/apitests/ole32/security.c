@@ -613,6 +613,414 @@ static void TestCrossProcess(const char *Exe)
     CloseHandle(Job);
 }
 
+/* Access list rows: a child serves the factory with a given process security, and a client
+ * (this process, or a Low integrity child) calls it once */
+static const GUID AccessAppId = { 0x5d0c7a3e, 0x41b9, 0x4f62, { 0x8a, 0x17, 0x2e, 0x93, 0xc4, 0x60, 0xb1, 0x5f } };
+static const WCHAR AccessAppIdKey[] = L"Software\\Classes\\AppID\\{5D0C7A3E-41B9-4F62-8A17-2E93C460B15F}";
+static const WCHAR AccessExeKey[] = L"Software\\Classes\\AppID\\ole32_apitest.exe";
+
+/* An absolute descriptor; Kind: "system" (SYSTEM only), "selfdeny" (SELF denied, Everyone allowed),
+ * "systemlabel" (Everyone allowed, System integrity no-execute-up), "nulldacl" (a NULL DACL) */
+static PSECURITY_DESCRIPTOR MakeAccessSd(const char *Kind)
+{
+    static SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY }, World = { SECURITY_WORLD_SID_AUTHORITY };
+    struct
+    {
+        SECURITY_DESCRIPTOR Sd;
+        BYTE Acl[sizeof(ACL) + 2 * (sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE)];
+        BYTE Sacl[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+        BYTE Owner[SECURITY_MAX_SID_SIZE];
+    } *Buffer;
+    static SID_IDENTIFIER_AUTHORITY LabelAuthority = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    PSID System = NULL, Self = NULL, Everyone = NULL, Label = NULL;
+    PACL Acl;
+    BOOL Ok;
+
+    Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Buffer));
+    if (!Buffer)
+        return NULL;
+    Acl = (PACL)Buffer->Acl;
+    Ok = AllocateAndInitializeSid(&Nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &System) &&
+         AllocateAndInitializeSid(&Nt, 1, SECURITY_PRINCIPAL_SELF_RID, 0, 0, 0, 0, 0, 0, 0, &Self) &&
+         AllocateAndInitializeSid(&World, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &Everyone) &&
+         InitializeAcl(Acl, sizeof(Buffer->Acl), ACL_REVISION) &&
+         InitializeSecurityDescriptor(&Buffer->Sd, SECURITY_DESCRIPTOR_REVISION) &&
+         CopySid(sizeof(Buffer->Owner), Buffer->Owner, System) &&
+         SetSecurityDescriptorOwner(&Buffer->Sd, Buffer->Owner, FALSE) &&
+         SetSecurityDescriptorGroup(&Buffer->Sd, Buffer->Owner, FALSE);
+    if (Ok && !strcmp(Kind, "system"))
+        Ok = AddAccessAllowedAce(Acl, ACL_REVISION, 3, System);
+    else if (Ok && !strcmp(Kind, "selfdeny"))
+        Ok = AddAccessDeniedAce(Acl, ACL_REVISION, 3, Self) && AddAccessAllowedAce(Acl, ACL_REVISION, 3, Everyone);
+    else if (Ok && !strcmp(Kind, "systemlabel"))
+        Ok = AddAccessAllowedAce(Acl, ACL_REVISION, 3, Everyone) &&
+             AllocateAndInitializeSid(&LabelAuthority, 1, SECURITY_MANDATORY_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &Label) &&
+             InitializeAcl((PACL)Buffer->Sacl, sizeof(Buffer->Sacl), ACL_REVISION) &&
+             AddMandatoryAce((PACL)Buffer->Sacl, ACL_REVISION, 0, SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP, Label) &&
+             SetSecurityDescriptorSacl(&Buffer->Sd, TRUE, (PACL)Buffer->Sacl, FALSE);
+    if (Ok && !strcmp(Kind, "nulldacl"))
+        Ok = SetSecurityDescriptorDacl(&Buffer->Sd, TRUE, NULL, FALSE);
+    else
+        Ok = Ok && SetSecurityDescriptorDacl(&Buffer->Sd, TRUE, Acl, FALSE);
+    if (Label) FreeSid(Label);
+    if (System) FreeSid(System);
+    if (Self) FreeSid(Self);
+    if (Everyone) FreeSid(Everyone);
+    if (!Ok)
+    {
+        HeapFree(GetProcessHeap(), 0, Buffer);
+        return NULL;
+    }
+    return &Buffer->Sd;
+}
+
+/* The AppID used by the "appid" rows: AccessPermission = SYSTEM only */
+static BOOL SetAccessAppId(BOOL ForExe)
+{
+    PSECURITY_DESCRIPTOR Sd = MakeAccessSd("system");
+    BYTE Relative[512];
+    DWORD Size = sizeof(Relative);
+    LONG Error;
+
+    if (!Sd)
+        return FALSE;
+    if (!MakeSelfRelativeSD(Sd, Relative, &Size))
+    {
+        HeapFree(GetProcessHeap(), 0, Sd);
+        return FALSE;
+    }
+    HeapFree(GetProcessHeap(), 0, Sd);
+    Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, AccessAppIdKey, L"AccessPermission", REG_BINARY, Relative, Size);
+    if (!Error && ForExe)
+        Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, AccessExeKey, L"AppID", REG_SZ,
+                                L"{5D0C7A3E-41B9-4F62-8A17-2E93C460B15F}",
+                                sizeof(L"{5D0C7A3E-41B9-4F62-8A17-2E93C460B15F}"));
+    return !Error;
+}
+
+static void ClearAccessAppId(void)
+{
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, AccessExeKey);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, AccessExeKey);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, AccessAppIdKey);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, AccessAppIdKey);
+}
+
+/* A minimal IAccessControl: only IsAccessAllowed answers, with a fixed verdict */
+typedef struct _TEST_ACCESS_CONTROL
+{
+    const struct _TEST_ACCESS_CONTROL_VTBL *lpVtbl;
+    BOOL Allow;
+    LONG Asked;
+} TEST_ACCESS_CONTROL;
+
+static const IID IID_TestAccessControl = { 0xeedd23e0, 0x8410, 0x11ce, { 0xa1, 0xc3, 0x08, 0x00, 0x2b, 0x2b, 0x8d, 0x8f } };
+
+static HRESULT WINAPI Ac_QueryInterface(TEST_ACCESS_CONTROL *This, REFIID Riid, void **Object)
+{
+    if (IsEqualIID(Riid, &IID_IUnknown) || IsEqualIID(Riid, &IID_TestAccessControl))
+    {
+        *Object = This;
+        return S_OK;
+    }
+    *Object = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI Ac_AddRef(TEST_ACCESS_CONTROL *This) { return 2; }
+static ULONG WINAPI Ac_Release(TEST_ACCESS_CONTROL *This) { return 1; }
+static HRESULT WINAPI Ac_NotImpl(TEST_ACCESS_CONTROL *This) { return E_NOTIMPL; }
+static HRESULT WINAPI Ac_IsAccessAllowed(TEST_ACCESS_CONTROL *This, void *Trustee, LPWSTR Property, DWORD Rights,
+                                         BOOL *Allowed)
+{
+    InterlockedIncrement(&This->Asked);
+    *Allowed = This->Allow;
+    return S_OK;
+}
+
+static const struct _TEST_ACCESS_CONTROL_VTBL
+{
+    void *QueryInterface, *AddRef, *Release, *Grant, *Set, *SetOwner, *Revoke, *GetAll, *IsAccessAllowed;
+} AcVtbl =
+{
+    (void *)Ac_QueryInterface, (void *)Ac_AddRef, (void *)Ac_Release, (void *)Ac_NotImpl, (void *)Ac_NotImpl,
+    (void *)Ac_NotImpl, (void *)Ac_NotImpl, (void *)Ac_NotImpl, (void *)Ac_IsAccessAllowed
+};
+static TEST_ACCESS_CONTROL TestAccessControl = { &AcVtbl, FALSE, 0 };
+
+static void ChildAccessServer(const char *Mode, HANDLE Pipe, HANDLE Done, LONG Expected)
+{
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    IStream *Stream;
+    HGLOBAL Global;
+    DWORD Size, Written;
+    MSG Msg;
+    HRESULT hr = S_OK;
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (!strcmp(Mode, "system") || !strcmp(Mode, "selfdeny") || !strcmp(Mode, "systemlabel") ||
+        !strcmp(Mode, "nulldacl"))
+    {
+        Sd = MakeAccessSd(Mode);
+        ok(Sd != NULL, "%s: no descriptor\n", Mode);
+        hr = CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL,
+                                  EOAC_NONE, NULL);
+    }
+    else if (!strcmp(Mode, "open"))
+        hr = CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL,
+                                  EOAC_NONE, NULL);
+    else if (!strcmp(Mode, "acallow") || !strcmp(Mode, "acdeny"))
+    {
+        TestAccessControl.Allow = !strcmp(Mode, "acallow");
+        hr = CoInitializeSecurity((PSECURITY_DESCRIPTOR)&TestAccessControl, -1, NULL, NULL,
+                                  RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_ACCESS_CONTROL, NULL);
+    }
+    else if (!strcmp(Mode, "appidguid"))
+        hr = CoInitializeSecurity((PSECURITY_DESCRIPTOR)&AccessAppId, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,
+                                  RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_APPID, NULL);
+    ok(hr == S_OK, "%s: CoInitializeSecurity returned 0x%lx\n", Mode, hr);
+
+    CreateStreamOnHGlobal(NULL, TRUE, &Stream);
+    hr = CoMarshalInterface(Stream, &IID_IClassFactory, (IUnknown *)&Factory, MSHCTX_LOCAL, NULL, MSHLFLAGS_NORMAL);
+    ok(hr == S_OK, "%s: CoMarshalInterface returned 0x%lx\n", Mode, hr);
+    GetHGlobalFromStream(Stream, &Global);
+    Size = (DWORD)GlobalSize(Global);
+    WriteFile(Pipe, &Size, sizeof(Size), &Written, NULL);
+    WriteFile(Pipe, GlobalLock(Global), Size, &Written, NULL);
+    GlobalUnlock(Global);
+    CloseHandle(Pipe);
+    while (MsgWaitForMultipleObjects(1, &Done, FALSE, 20000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+    }
+    ok(CallCount == Expected, "%s: %ld calls reached the server, expected %ld\n", Mode, CallCount, Expected);
+    if (!strncmp(Mode, "ac", 2))
+        ok(TestAccessControl.Asked > 0, "%s: IAccessControl was not asked\n", Mode);
+    CoReleaseMarshalData(Stream);
+    IStream_Release(Stream);
+    if (Sd)
+        HeapFree(GetProcessHeap(), 0, Sd);
+    CoUninitialize();
+}
+
+/* Unmarshal and call once; a refused call may already fail in CoUnmarshalInterface. With
+ * Anonymous, the call is made at the anonymous impersonation level. */
+static void CallOnceEx(const char *Stage, HANDLE Read, BOOL ExpectAllowed, BOOL Anonymous)
+{
+    DWORD Size = 0, Got, Total = 0;
+    IClassFactory *Proxy;
+    IUnknown *Object;
+    HGLOBAL Global;
+    IStream *Stream;
+    HRESULT hr;
+
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (ReadFile(Read, &Size, sizeof(Size), &Got, NULL) && Got == sizeof(Size) && Size && Size < 0x10000 &&
+        (Global = GlobalAlloc(GMEM_MOVEABLE, Size)))
+    {
+        BYTE *Data = GlobalLock(Global);
+        while (Total < Size && ReadFile(Read, Data + Total, Size - Total, &Got, NULL) && Got)
+            Total += Got;
+        GlobalUnlock(Global);
+        CreateStreamOnHGlobal(Global, TRUE, &Stream);
+        hr = CoUnmarshalInterface(Stream, &IID_IClassFactory, (void **)&Proxy);
+        if (SUCCEEDED(hr) && Anonymous)
+        {
+            hr = CoSetProxyBlanket((IUnknown *)Proxy, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, NULL,
+                                   RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_ANONYMOUS, NULL, EOAC_NONE);
+            ok(hr == S_OK, "%s: CoSetProxyBlanket returned 0x%lx\n", Stage, hr);
+            if (FAILED(hr))
+            {
+                IClassFactory_Release(Proxy);
+                Proxy = NULL;
+            }
+        }
+        if (SUCCEEDED(hr))
+        {
+            hr = IClassFactory_CreateInstance(Proxy, NULL, &IID_IUnknown, (void **)&Object);
+            IClassFactory_Release(Proxy);
+        }
+        if (ExpectAllowed)
+            ok(hr == E_NOTIMPL, "%s: call returned 0x%lx, expected the server's E_NOTIMPL\n", Stage, hr);
+        else
+            ok(FAILED(hr) && hr != E_NOTIMPL, "%s: call returned 0x%lx, expected a refusal\n", Stage, hr);
+        IStream_Release(Stream);
+    }
+    else
+        ok(0, "%s: no marshal data\n", Stage);
+    CoUninitialize();
+}
+
+static void CallOnce(const char *Stage, HANDLE Read, BOOL ExpectAllowed)
+{
+    CallOnceEx(Stage, Read, ExpectAllowed, FALSE);
+}
+
+static DWORD TokenIntegrity(void)
+{
+    BYTE Buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    DWORD Size, Rid = 0;
+    HANDLE Token;
+    PSID Sid;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return 0;
+    if (GetTokenInformation(Token, TokenIntegrityLevel, Buffer, sizeof(Buffer), &Size))
+    {
+        Sid = ((TOKEN_MANDATORY_LABEL *)Buffer)->Label.Sid;
+        Rid = *GetSidSubAuthority(Sid, *GetSidSubAuthorityCount(Sid) - 1);
+    }
+    CloseHandle(Token);
+    return Rid;
+}
+
+static void ChildAccessClient(HANDLE Read, BOOL ExpectAllowed)
+{
+    CallOnce("low client", Read, ExpectAllowed);
+    CloseHandle(Read);
+}
+
+/* A copy of this process's token at Low integrity, or NULL */
+static HANDLE MakeLowToken(void)
+{
+    static SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    TOKEN_MANDATORY_LABEL Tml;
+    HANDLE Token, Low = NULL;
+    PSID Sid;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT |
+                          TOKEN_ASSIGN_PRIMARY, &Token))
+        return NULL;
+    if (DuplicateTokenEx(Token, 0, NULL, SecurityImpersonation, TokenPrimary, &Low) &&
+        AllocateAndInitializeSid(&Label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &Sid))
+    {
+        Tml.Label.Attributes = SE_GROUP_INTEGRITY;
+        Tml.Label.Sid = Sid;
+        if (!SetTokenInformation(Low, TokenIntegrityLevel, &Tml, sizeof(Tml) + GetLengthSid(Sid)))
+        {
+            CloseHandle(Low);
+            Low = NULL;
+        }
+        FreeSid(Sid);
+    }
+    CloseHandle(Token);
+    return Low;
+}
+
+static void TestAccessEx(const char *Exe, const char *Mode, BOOL LowClient, BOOL ExpectAllowed, BOOL Anonymous)
+{
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), NULL, TRUE };
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Limit = { { { { 0 } } } };
+    STARTUPINFOA StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION Server, Client;
+    char CommandLine[MAX_PATH + 96], Stage[64];
+    HANDLE Read, Write, Done, Job, LowToken = NULL;
+    DWORD ExitCode;
+
+    snprintf(Stage, sizeof(Stage), "access %s%s%s", Mode, LowClient ? " (low client)" : "",
+             Anonymous ? " (anonymous)" : "");
+    if (LowClient && !(LowToken = MakeLowToken()))
+    {
+        skip("%s: no Low integrity token, error %lu\n", Stage, GetLastError());
+        return;
+    }
+    if (!CreatePipe(&Read, &Write, &Attributes, 0) || !(Done = CreateEventW(&Attributes, TRUE, FALSE, NULL)))
+    {
+        skip("%s: CreatePipe or CreateEvent failed with error %lu\n", Stage, GetLastError());
+        if (LowToken) CloseHandle(LowToken);
+        return;
+    }
+    if (!LowClient)
+        SetHandleInformation(Read, HANDLE_FLAG_INHERIT, 0);
+    Job = CreateJobObjectW(NULL, NULL);
+    Limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(Job, JobObjectExtendedLimitInformation, &Limit, sizeof(Limit));
+    snprintf(CommandLine, sizeof(CommandLine), "\"%s\" security child accserver %s %Iu %Iu %d", Exe, Mode,
+             (ULONG_PTR)Write, (ULONG_PTR)Done, ExpectAllowed ? 1 : 0);
+    if (!CreateProcessA(NULL, CommandLine, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &StartupInfo, &Server))
+    {
+        skip("%s: CreateProcessA failed with error %lu\n", Stage, GetLastError());
+        goto cleanup;
+    }
+    AssignProcessToJobObject(Job, Server.hProcess);
+    ResumeThread(Server.hThread);
+    CloseHandle(Write);
+    Write = NULL;
+
+    if (!LowClient)
+        CallOnceEx(Stage, Read, ExpectAllowed, Anonymous);
+    else
+    {
+        snprintf(CommandLine, sizeof(CommandLine), "\"%s\" security child accclient %Iu %d", Exe, (ULONG_PTR)Read,
+                 ExpectAllowed ? 1 : 0);
+        if (CreateProcessAsUserA(LowToken, NULL, CommandLine, NULL, NULL, TRUE, 0, NULL, NULL, &StartupInfo, &Client))
+        {
+            AssignProcessToJobObject(Job, Client.hProcess);
+            ok(WaitForSingleObject(Client.hProcess, 30000) == WAIT_OBJECT_0, "%s: client did not end\n", Stage);
+            ok(GetExitCodeProcess(Client.hProcess, &ExitCode) && ExitCode == 0, "%s: client had %lu failures\n",
+               Stage, ExitCode);
+            CloseHandle(Client.hThread);
+            CloseHandle(Client.hProcess);
+        }
+        else
+            skip("%s: CreateProcessAsUserA failed with error %lu\n", Stage, GetLastError());
+    }
+    SetEvent(Done);
+    ok(WaitForSingleObject(Server.hProcess, 30000) == WAIT_OBJECT_0, "%s: server did not end\n", Stage);
+    ok(GetExitCodeProcess(Server.hProcess, &ExitCode) && ExitCode == 0, "%s: server had %lu failures\n", Stage,
+       ExitCode);
+    CloseHandle(Server.hThread);
+    CloseHandle(Server.hProcess);
+cleanup:
+    if (Write) CloseHandle(Write);
+    CloseHandle(Read);
+    CloseHandle(Done);
+    CloseHandle(Job);
+    if (LowToken) CloseHandle(LowToken);
+}
+
+static void TestAccess(const char *Exe, const char *Mode, BOOL LowClient, BOOL ExpectAllowed)
+{
+    TestAccessEx(Exe, Mode, LowClient, ExpectAllowed, FALSE);
+}
+
+static void TestAccessRows(const char *Exe)
+{
+    /* No process security: SELF (this user) and SYSTEM may call */
+    TestAccess(Exe, "default", FALSE, TRUE);
+    TestAccess(Exe, "system", FALSE, FALSE);
+    TestAccess(Exe, "selfdeny", FALSE, FALSE);
+    TestAccess(Exe, "open", FALSE, TRUE);
+    /* NT semantics: a NULL DACL lets every caller through */
+    TestAccess(Exe, "nulldacl", FALSE, TRUE);
+    /* The kernel enforces the list's label: no-execute-up at System stops a caller below System */
+    if (TokenIntegrity() < SECURITY_MANDATORY_SYSTEM_RID)
+        TestAccess(Exe, "systemlabel", FALSE, FALSE);
+    else
+        skip("access systemlabel: the test runs at System integrity\n");
+    /* An anonymous caller is not SELF */
+    TestAccessEx(Exe, "default", FALSE, FALSE, TRUE);
+    TestAccess(Exe, "acallow", FALSE, TRUE);
+    TestAccess(Exe, "acdeny", FALSE, FALSE);
+    /* Callers below Medium do not reach a server whose list has no lower label */
+    TestAccess(Exe, "default", TRUE, FALSE);
+
+    if (SetAccessAppId(FALSE))
+    {
+        TestAccess(Exe, "appidguid", FALSE, FALSE);
+        ClearAccessAppId();
+    }
+    else
+        skip("access appidguid: cannot write HKLM (error %lu)\n", GetLastError());
+    if (SetAccessAppId(TRUE))
+    {
+        TestAccess(Exe, "default", FALSE, FALSE);
+        ClearAccessAppId();
+    }
+    else
+        skip("access exe AppID: cannot write HKLM (error %lu)\n", GetLastError());
+}
+
 static BOOL EnableCallSecurity(DWORD *Previous, BOOL *HadValue)
 {
     DWORD One = 1, Size = sizeof(*Previous);
@@ -675,6 +1083,17 @@ START_TEST(security)
         ChildRpcServer((HANDLE)(ULONG_PTR)_strtoui64(Argv[4], NULL, 10));
         return;
     }
+    if (Argc >= 8 && !strcmp(Argv[2], "child") && !strcmp(Argv[3], "accserver"))
+    {
+        ChildAccessServer(Argv[4], (HANDLE)(ULONG_PTR)_strtoui64(Argv[5], NULL, 10),
+                          (HANDLE)(ULONG_PTR)_strtoui64(Argv[6], NULL, 10), atoi(Argv[7]));
+        return;
+    }
+    if (Argc >= 6 && !strcmp(Argv[2], "child") && !strcmp(Argv[3], "accclient"))
+    {
+        ChildAccessClient((HANDLE)(ULONG_PTR)_strtoui64(Argv[4], NULL, 10), atoi(Argv[5]));
+        return;
+    }
     if (Argc >= 4 && !strcmp(Argv[2], "child"))
     {
         for (i = 0; i < ARRAYSIZE(Children); i++)
@@ -702,6 +1121,7 @@ START_TEST(security)
         CloseHandle(ProcessInfo.hProcess);
     }
     TestCrossProcess(Argv[0]);
+    TestAccessRows(Argv[0]);
     if (Enabled)
         RestoreCallSecurity(Previous, HadValue);
 }

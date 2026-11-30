@@ -2662,6 +2662,15 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
 
     TRACE("ipid = %s, iMethod = %d\n", debugstr_guid(&ipid), msg->ProcNum);
 
+#ifdef __REACTOS__
+    /* Every call from another process passes this process's access list first */
+    if ((hr = com_access_check(msg->Handle)) != S_OK)
+    {
+        RpcRaiseException(hr);
+        return;
+    }
+#endif
+
     params = malloc(sizeof(*params));
     if (!params)
     {

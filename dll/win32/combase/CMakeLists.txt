@@ -11,6 +11,7 @@ add_custom_command(
     APPEND)
 
 list(APPEND SOURCE
+    access.c
     apartment.c
     callctl.c
     combase.c

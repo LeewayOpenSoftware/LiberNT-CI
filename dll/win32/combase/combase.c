@@ -1347,6 +1347,7 @@ static HRESULT com_security_store(LONG count, const SOLE_AUTHENTICATION_SERVICE 
 void com_security_init_default(void)
 {
     DWORD imp_level;
+    void *old_object = NULL;
 
     EnterCriticalSection(&com_security_cs);
     if (!com_security_initialized)
@@ -1354,9 +1355,11 @@ void com_security_init_default(void)
         imp_level = com_security_registry_level(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Ole",
                 L"LegacyImpersonationLevel", RPC_C_IMP_LEVEL_ANONYMOUS, RPC_C_IMP_LEVEL_DELEGATE,
                 RPC_C_IMP_LEVEL_IDENTIFY);
-        com_security_store(-1, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, imp_level, EOAC_NONE);
+        if (com_security_store(-1, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, imp_level, EOAC_NONE) == S_OK)
+            old_object = com_access_set_default();
     }
     LeaveCriticalSection(&com_security_cs);
+    com_access_release(old_object);
 }
 
 BOOL com_call_security_enabled(void)
@@ -1371,6 +1374,8 @@ BOOL com_call_security_enabled(void)
 
 void com_security_reset(void)
 {
+    void *old_object;
+
     EnterCriticalSection(&com_security_cs);
     com_security_free_services(com_auth_services, com_auth_service_count);
     com_auth_services = NULL;
@@ -1379,7 +1384,9 @@ void com_security_reset(void)
     com_default_imp_level = RPC_C_IMP_LEVEL_IDENTIFY;
     com_default_capabilities = EOAC_NONE;
     com_security_initialized = FALSE;
+    old_object = com_access_reset();
     LeaveCriticalSection(&com_security_cs);
+    com_access_release(old_object);
 }
 #endif
 /******************************************************************************
@@ -1527,6 +1534,8 @@ HRESULT WINAPI CoInitializeSecurity(PSECURITY_DESCRIPTOR sd, LONG cAuthSvc,
           imp_level, reserved2, capabilities, reserved3);
 
     struct apartment *apt;
+    void *access_object = NULL, *old_object = NULL;
+    PSECURITY_DESCRIPTOR access_list = NULL;
     HRESULT hr;
 
     if (reserved1 || !cAuthSvc || cAuthSvc < -1 || (cAuthSvc > 0 && !asAuthSvc) ||
@@ -1534,21 +1543,33 @@ HRESULT WINAPI CoInitializeSecurity(PSECURITY_DESCRIPTOR sd, LONG cAuthSvc,
         imp_level < RPC_C_IMP_LEVEL_ANONYMOUS || imp_level > RPC_C_IMP_LEVEL_DELEGATE ||
         (capabilities & ~COM_SECURITY_CAPABILITIES))
         return E_INVALIDARG;
-
+    if (FAILED(hr = com_access_validate(sd, capabilities, &access_object, &access_list)))
+        return hr;
     if (!(apt = apartment_get_current_or_mta()))
+    {
+        com_access_release(access_object);
+        com_access_free(access_list);
         return CO_E_NOTINITIALIZED;
+    }
     apartment_release(apt);
 
     EnterCriticalSection(&com_security_cs);
     if (com_security_initialized)
         hr = RPC_E_TOO_LATE;
-    else
-        hr = com_security_store(cAuthSvc, asAuthSvc, authn_level, imp_level, capabilities);
+    else if ((hr = com_security_store(cAuthSvc, asAuthSvc, authn_level, imp_level, capabilities)) == S_OK)
+    {
+        old_object = com_access_set(sd, capabilities, access_object, access_list);
+        access_object = NULL;
+        access_list = NULL;
+    }
     LeaveCriticalSection(&com_security_cs);
+    com_access_free(access_list);
+    /* Foreign objects are released with no COM lock held */
+    com_access_release(access_object);
+    com_access_release(old_object);
 
-    if (hr == S_OK && (sd || authn_level > RPC_C_AUTHN_LEVEL_NONE || capabilities != EOAC_NONE))
-        FIXME("security descriptor %p, authentication level %ld and capabilities %#lx are not enforced\n",
-              sd, authn_level, capabilities);
+    if (hr == S_OK && (authn_level > RPC_C_AUTHN_LEVEL_NONE || (capabilities & ~(EOAC_APPID | EOAC_ACCESS_CONTROL))))
+        FIXME("authentication level %ld and capabilities %#lx are not enforced\n", authn_level, capabilities);
     return hr;
 #else
     static LONG warned;
