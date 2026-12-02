@@ -228,6 +228,15 @@ FltpNormalizePath(
     ExFreePoolWithTag(FullParent.Buffer, FLT_TAG_NAME);
     if (!NT_SUCCESS(Status))
     {
+        /* A create for a new file may have a missing final parent. Windows
+         * still returns the normalized opened name to a pre-create filter;
+         * the opened path is already volume-relative here, so preserve it
+         * rather than turning a name query into PATH_NOT_FOUND. */
+        if (Status == STATUS_OBJECT_PATH_NOT_FOUND ||
+            Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        {
+            return STATUS_SUCCESS;
+        }
         return Status;
     }
 
