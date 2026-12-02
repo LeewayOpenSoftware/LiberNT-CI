@@ -7,6 +7,47 @@
 
 #include "m3file_gate.h"
 
+/* KmtLoadAndOpenDriver uses the generic kmtest service helper, so it creates
+ * Kmtest-M3FileGate but does not add the minifilter Instances registration.
+ * FltRegisterFilter reads that registration before the gate's START ioctl;
+ * without it Orosi correctly returns STATUS_OBJECT_NAME_NOT_FOUND. */
+static DWORD
+ConfigureFilterInstance(VOID)
+{
+    WCHAR KeyPath[256], DefaultInstance[128];
+    HKEY Instances = NULL, Instance = NULL;
+    DWORD Zero = 0;
+    LONG Error;
+
+    StringCbCopyW(KeyPath, sizeof(KeyPath),
+                  L"SYSTEM\\CurrentControlSet\\Services\\Kmtest-M3FileGate\\Instances");
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, KeyPath, 0, NULL,
+                            REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY | KEY_SET_VALUE,
+                            NULL, &Instances, NULL);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    StringCbCopyW(DefaultInstance, sizeof(DefaultInstance), L"Kmtest-M3FileGate Instance");
+    Error = RegSetValueExW(Instances, L"DefaultInstance", 0, REG_SZ,
+                           (const BYTE *)DefaultInstance,
+                           (lstrlenW(DefaultInstance) + 1) * sizeof(WCHAR));
+    if (Error == ERROR_SUCCESS)
+        Error = RegCreateKeyExW(Instances, DefaultInstance, 0, NULL,
+                                REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+                                NULL, &Instance, NULL);
+    if (Error == ERROR_SUCCESS)
+        Error = RegSetValueExW(Instance, L"Altitude", 0, REG_SZ,
+                               (const BYTE *)L"123456",
+                               sizeof(L"123456"));
+    if (Error == ERROR_SUCCESS)
+        Error = RegSetValueExW(Instance, L"Flags", 0, REG_DWORD,
+                               (const BYTE *)&Zero, sizeof(Zero));
+    if (Instance)
+        RegCloseKey(Instance);
+    RegCloseKey(Instances);
+    return Error;
+}
+
 static
 VOID
 ExerciseFileOperations(VOID)
@@ -92,6 +133,15 @@ START_TEST(M3FileGate)
     ok_eq_int(Error, ERROR_SUCCESS);
     if (Error)
         return;
+
+    Error = ConfigureFilterInstance();
+    ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error)
+    {
+        KmtCloseDriver();
+        KmtUnloadDriver();
+        return;
+    }
 
     Error = KmtSendToDriver(IOCTL_M3FILE_GATE_START);
     ok_eq_int(Error, ERROR_SUCCESS);
