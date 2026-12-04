@@ -42,15 +42,54 @@ LsarStartRpcServer(VOID)
     RPC_STATUS Status;
     DWORD dwError;
     HANDLE hEvent;
+    PSECURITY_DESCRIPTOR LsaRpcEndpointSd = NULL;
+    static SECURITY_DESCRIPTOR LsaRpcEndpointSdData;
+    static PACL LsaRpcEndpointSacl = NULL;
 
     RtlInitializeCriticalSection(&PolicyHandleTableLock);
 
     TRACE("LsarStartRpcServer() called\n");
 
+    /*
+     * Label the \pipe\lsarpc endpoint at LOW integrity so a Low-IL caller can
+     * reach the SID/name lookup RPC, matching Windows where LsaLookupSids and
+     * LookupAccountSid work from Low IL. Only the mandatory label is set: no
+     * DACL is placed on the descriptor, so the RPC runtime keeps its default
+     * endpoint DACL unchanged and every lsarpc operation stays gated by its
+     * existing per-object / POLICY_* access check (lowering the label widens
+     * who may connect, not what any connection is authorised to do). On any
+     * failure we fall back to the default, unlabelled endpoint (NULL).
+     */
+    {
+        SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+        PSID LowSid = NULL;
+        ULONG SaclSize;
+
+        if (NT_SUCCESS(RtlAllocateAndInitializeSid(&LabelAuthority, 1, SECURITY_MANDATORY_LOW_RID,
+                                                   0, 0, 0, 0, 0, 0, 0, &LowSid)))
+        {
+            SaclSize = sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + RtlLengthSid(LowSid);
+            LsaRpcEndpointSacl = RtlAllocateHeap(RtlGetProcessHeap(), 0, SaclSize);
+            if (LsaRpcEndpointSacl != NULL)
+            {
+                RtlCreateAcl(LsaRpcEndpointSacl, SaclSize, ACL_REVISION);
+                RtlAddMandatoryAce(LsaRpcEndpointSacl, ACL_REVISION, 0, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                                   SYSTEM_MANDATORY_LABEL_ACE_TYPE, LowSid);
+                RtlCreateSecurityDescriptor(&LsaRpcEndpointSdData, SECURITY_DESCRIPTOR_REVISION);
+                RtlSetSaclSecurityDescriptor(&LsaRpcEndpointSdData, TRUE, LsaRpcEndpointSacl, FALSE);
+                LsaRpcEndpointSd = &LsaRpcEndpointSdData;
+            }
+            RtlFreeSid(LowSid);
+        }
+
+        if (LsaRpcEndpointSd == NULL)
+            WARN("lsarpc endpoint label unavailable; using the default endpoint security\n");
+    }
+
     Status = RpcServerUseProtseqEpW(L"ncacn_np",
                                     RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
                                     L"\\pipe\\lsarpc",
-                                    NULL);
+                                    LsaRpcEndpointSd);
     if (Status != RPC_S_OK)
     {
         WARN("RpcServerUseProtseqEpW() failed (Status %lx)\n", Status);
