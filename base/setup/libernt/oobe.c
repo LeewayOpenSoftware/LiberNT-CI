@@ -955,24 +955,30 @@ FinishThread(
     DWORD Error;
     ULONG Index;
 
+    DPRINT1("[DIAG] FinishThread ENTER ComponentsOnly=%d FirstBootRun=%d OobeAppCount=%lu\n", ComponentsOnly, FirstBootRun, OobeAppCount);
     SetSetupLanguage(pSetupData->DefaultLanguage);
     if (ComponentsOnly)
     {
+        DPRINT1("[DIAG] FinishThread ComponentsOnly -> goto Components\n");
         pSetupData->bInstalled = TRUE;
         goto Components;
     }
 
+    DPRINT1("[DIAG] FinishThread: before ApplyRegion\n");
     SetResText(Context->Progress.hwndActivity, IDS_OOBE_APPLY_REGION);
     ApplyRegion(pSetupData);
 
+    DPRINT1("[DIAG] FinishThread: before ApplyTimeZone\n");
     SetResText(Context->Progress.hwndActivity, IDS_OOBE_APPLY_TIMEZONE);
     ApplyTimeZone(pSetupData);
 
+    DPRINT1("[DIAG] FinishThread: before ApplyComputerName\n");
     SetResText(Context->Progress.hwndActivity, IDS_OOBE_APPLY_NAME);
     Error = ApplyComputerName(pSetupData);
     if (Error != ERROR_SUCCESS)
         DPRINT1("Could not rename the computer to %S, error %lu\n", pSetupData->ComputerName, Error);
 
+    DPRINT1("[DIAG] FinishThread: before CreateAccount\n");
     SetResText(Context->Progress.hwndActivity, IDS_OOBE_APPLY_ACCOUNT);
     Error = CreateAccount(pSetupData);
     SecureZeroMemory(pSetupData->Password, sizeof(pSetupData->Password));
@@ -991,6 +997,7 @@ FinishThread(
     }
 
 Components:
+    DPRINT1("[DIAG] FinishThread: reached Components label, posting PM_APPLY_DONE\n");
     PostMessageW(Context->hwndDlg, PM_APPLY_DONE, 0, 0);
     hrCom = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     for (Index = 0; Index < OobeAppCount; Index++)
@@ -1069,11 +1076,19 @@ FinishPageProc(
             Context.Progress.hwndActivity = GetDlgItem(hwndDlg, IDC_ACTIVITY);
             Context.Progress.hwndItem = GetDlgItem(hwndDlg, IDC_ITEM);
             Context.Progress.hwndProgress = GetDlgItem(hwndDlg, IDC_PROCESSPROGRESS);
+            DPRINT1("[DIAG] FinishPage SETACTIVE: creating FinishThread\n");
             hThread = CreateThread(NULL, 0, FinishThread, &Context, 0, NULL);
             if (hThread)
+            {
+                DPRINT1("[DIAG] FinishPage SETACTIVE: FinishThread created\n");
                 CloseHandle(hThread);
+            }
             else
-                PostMessageW(hwndDlg, PM_INSTALL_DONE, GetLastError(), 0);
+            {
+                DWORD DiagErr = GetLastError();
+                DPRINT1("[DIAG] FinishPage SETACTIVE: CreateThread FAILED gle=%lu\n", DiagErr);
+                PostMessageW(hwndDlg, PM_INSTALL_DONE, DiagErr, 0);
+            }
             return TRUE;
 
         case SPN_WIZBACK:
@@ -1092,6 +1107,7 @@ FinishPageProc(
             return TRUE;
 
         case PM_INSTALL_DONE:
+            DPRINT1("[DIAG] FinishPage PM_INSTALL_DONE wParam=%lu (0=success), ending dialog IDOK\n", (DWORD)wParam);
             KillTimer(hwndDlg, 1);
             ReportFinish(hwndDlg, (DWORD)wParam);
             EndDialog(GetParent(hwndDlg), IDOK);

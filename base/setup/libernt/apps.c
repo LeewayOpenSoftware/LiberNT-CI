@@ -347,8 +347,10 @@ AppsPageProc(
             WCHAR Text[512];
             LVITEMW Item;
 
+            DPRINT1("[DIAG] AppsPage WIZNEXT enter: Items=%d SpaceMb=%lu OobeAppCount=%lu OobeInstallDrivers=%d\n", Items, SpaceMb, OobeAppCount, OobeInstallDrivers);
             if (GetSystemDriveSpace(NULL, &FreeMb) && SpaceMb > FreeMb)
             {
+                DPRINT1("[DIAG] AppsPage WIZNEXT: NOSPACE SpaceMb=%lu FreeMb=%I64u, staying on page\n", SpaceMb, FreeMb);
                 LoadPrintfW(Text, ARRAYSIZE(Text), IDS_OOBE_APPS_NOSPACE_TEXT, SpaceMb, FreeMb);
                 SetupMessage(GetParent(hwndDlg), TD_WARNING_ICON, TDCBF_OK_BUTTON, IDOK,
                              MAKEINTRESOURCEW(IDS_OOBE_APPS_NOSPACE), Text);
@@ -368,6 +370,7 @@ AppsPageProc(
                 else if ((ULONG)Item.lParam < OobeAppCount)
                     OobeApps[Item.lParam].Selected = ListView_GetCheckState(hList, iItem);
             }
+            DPRINT1("[DIAG] AppsPage WIZNEXT advancing to finish page (MSGRESULT=0)\n");
             SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, 0);
             return TRUE;
         }
