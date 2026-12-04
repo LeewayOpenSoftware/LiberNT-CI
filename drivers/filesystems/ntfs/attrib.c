@@ -1867,6 +1867,38 @@ GetFileNameFromRecord(PDEVICE_EXTENSION Vcb,
     return NULL;
 }
 
+/* Like GetFileNameFromRecord, but a WIN32_AND_DOS name does not stand in for
+ * WIN32 or DOS: with hard links it may belong to another link of the file. */
+PFILENAME_ATTRIBUTE
+GetExactFileNameFromRecord(PDEVICE_EXTENSION Vcb,
+                           PFILE_RECORD_HEADER FileRecord,
+                           UCHAR NameType)
+{
+    FIND_ATTR_CONTXT Context;
+    PNTFS_ATTR_RECORD Attribute;
+    PFILENAME_ATTRIBUTE Name;
+    NTSTATUS Status;
+
+    Status = FindFirstAttribute(&Context, Vcb, FileRecord, FALSE, &Attribute);
+    while (NT_SUCCESS(Status))
+    {
+        if (Attribute->Type == AttributeFileName)
+        {
+            Name = (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset);
+            if (Name->NameType == NameType)
+            {
+                FindCloseAttribute(&Context);
+                return Name;
+            }
+        }
+
+        Status = FindNextAttribute(&Context, &Attribute);
+    }
+
+    FindCloseAttribute(&Context);
+    return NULL;
+}
+
 /**
 * GetPackedByteCount
 * Returns the minimum number of bytes needed to represent the value of a

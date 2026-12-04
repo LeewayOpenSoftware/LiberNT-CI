@@ -756,6 +756,11 @@ GetFileNameFromRecord(PDEVICE_EXTENSION Vcb,
                       PFILE_RECORD_HEADER FileRecord,
                       UCHAR NameType);
 
+PFILENAME_ATTRIBUTE
+GetExactFileNameFromRecord(PDEVICE_EXTENSION Vcb,
+                           PFILE_RECORD_HEADER FileRecord,
+                           UCHAR NameType);
+
 UCHAR
 GetPackedByteCount(LONGLONG NumberToPack,
                    BOOLEAN IsSigned);

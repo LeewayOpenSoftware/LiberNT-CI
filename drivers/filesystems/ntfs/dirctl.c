@@ -312,7 +312,7 @@ NtfsGetBothDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
                                 PULONG Written,
                                 BOOLEAN First,
                         PCUNICODE_STRING OverrideName,
-                        BOOLEAN KeepShortName)
+                        PCUNICODE_STRING ShortName)
 {
     ULONG Length;
     NTSTATUS Status;
@@ -373,12 +373,19 @@ NtfsGetBothDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
             }
         }
 
-        if (ShortFileName && (OverrideName == NULL || KeepShortName))
+        if (OverrideName == NULL && ShortFileName)
         {
             /* Should we upcase the filename? */
             ASSERT(ShortFileName->NameLength <= ARRAYSIZE(Info->ShortName));
             Info->ShortNameLength = ShortFileName->NameLength * sizeof(WCHAR);
             RtlCopyMemory(Info->ShortName, ShortFileName->Name, Info->ShortNameLength);
+        }
+        else if (OverrideName != NULL && ShortName != NULL && ShortName->Length != 0)
+        {
+            /* The caller knows which name matched and therefore its 8.3 name */
+            ASSERT(ShortName->Length <= sizeof(Info->ShortName));
+            Info->ShortNameLength = (CCHAR)ShortName->Length;
+            RtlCopyMemory(Info->ShortName, ShortName->Buffer, ShortName->Length);
         }
         else
         {
@@ -447,7 +454,7 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
                            PFILE_RECORD_HEADER FileRecord,
                            ULONGLONG MFTIndex,
                            PCUNICODE_STRING OverrideName,
-                           BOOLEAN KeepShortName,
+                           PCUNICODE_STRING ShortName,
                            PVOID Buffer,
                            ULONG BufferLength,
                            PULONG Written,
@@ -474,7 +481,7 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
             return NtfsGetBothDirectoryInformation(DeviceExt, FileRecord, MFTIndex,
                                                    (PFILE_BOTH_DIR_INFORMATION)Buffer,
                                                    BufferLength, Written, First, OverrideName,
-                                                   KeepShortName);
+                                                   ShortName);
 
         default:
             return STATUS_INVALID_INFO_CLASS;
@@ -506,7 +513,7 @@ NtfsGetDotEntry(PDEVICE_EXTENSION DeviceExt,
     if (NT_SUCCESS(Status))
     {
         Status = NtfsGetDirEntryInformation(DeviceExt, FileInformationClass, FileRecord,
-                                            MFTIndex, Name, FALSE, Buffer, BufferLength,
+                                            MFTIndex, Name, NULL, Buffer, BufferLength,
                                             Written, First);
     }
 
@@ -565,6 +572,8 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
     ULONGLONG MFTRecord;
     NTFS_INDEX_MATCH Match;
     UNICODE_STRING MatchName;
+    UNICODE_STRING ShortName;
+    PFILENAME_ATTRIBUTE DosName;
     UNICODE_STRING Pattern;
     ULONG Written;
 
@@ -730,17 +739,31 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
             /* The index walk already skips DOS-only names, so every entry found
              * here is a distinct name. Two of them may share an MFT record: those
              * are hard links, and each one is listed under the name of the index
-             * entry that matched, not the record's first name. Only the long name
-             * that owns the 8.3 alias reports it. */
+             * entry that matched, not the record's first name. The 8.3 name comes
+             * from the same link: a WIN32_AND_DOS name is its own, a WIN32 name
+             * owns the record's one DOS name, a POSIX name has none. */
             MatchName.Buffer = Match.Name;
             MatchName.Length = MatchName.MaximumLength = Match.NameLength;
+            RtlInitEmptyUnicodeString(&ShortName, NULL, 0);
+            if (Match.NameType == NTFS_FILE_NAME_WIN32_AND_DOS)
+            {
+                ShortName = MatchName;
+            }
+            else if (Match.NameType == NTFS_FILE_NAME_WIN32)
+            {
+                DosName = GetExactFileNameFromRecord(DeviceExtension, FileRecord, NTFS_FILE_NAME_DOS);
+                if (DosName != NULL)
+                {
+                    ShortName.Buffer = DosName->Name;
+                    ShortName.Length = ShortName.MaximumLength = DosName->NameLength * sizeof(WCHAR);
+                }
+            }
             Status = NtfsGetDirEntryInformation(DeviceExtension,
                                                 FileInformationClass,
                                                 FileRecord,
                                                 MFTRecord,
                                                 &MatchName,
-                                                Match.NameType == NTFS_FILE_NAME_WIN32 ||
-                                                Match.NameType == NTFS_FILE_NAME_WIN32_AND_DOS,
+                                                &ShortName,
                                                 Buffer,
                                                 BufferLength,
                                                 &Written,

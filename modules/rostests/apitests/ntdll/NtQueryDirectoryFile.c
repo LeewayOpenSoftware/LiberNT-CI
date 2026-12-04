@@ -438,6 +438,33 @@ CountAdjacentLinks(_In_ HANDLE Handle, _In_ PUNICODE_STRING Filter, _In_ BOOLEAN
 }
 
 static VOID
+CheckLinkShortName(_In_ HANDLE Handle, _In_ PUNICODE_STRING Filter)
+{
+    UNICODE_STRING OtherShort = RTL_CONSTANT_STRING(L"HL_A.TXT");
+    UNICODE_STRING Short;
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+    union
+    {
+        FILE_BOTH_DIR_INFORMATION Information;
+        UCHAR Bytes[1024];
+    } Buffer;
+
+    /* FindFirstFile reads this class: the 8.3 name must belong to the link found */
+    RtlZeroMemory(&Buffer, sizeof(Buffer));
+    Status = NtQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatus,
+                                  &Buffer, sizeof(Buffer), FileBothDirectoryInformation,
+                                  TRUE, Filter, TRUE);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Short.Length = Short.MaximumLength = Buffer.Information.ShortNameLength;
+    Short.Buffer = Buffer.Information.ShortName;
+    ok(!RtlEqualUnicodeString(&Short, &OtherShort, TRUE),
+       "hl_b.txt reports the short name of hl_a.txt\n");
+}
+
+static VOID
 TestAdjacentHardLinks(VOID)
 {
     WCHAR Temp[MAX_PATH], Root[4], FileSystem[MAX_PATH], Dir[MAX_PATH], A[MAX_PATH], B[MAX_PATH];
@@ -515,6 +542,7 @@ TestAdjacentHardLinks(VOID)
     CountAdjacentLinks(Handle, &OnlyB, TRUE, &SeenA, &SeenB);
     ok_long(SeenA, 0);
     ok_long(SeenB, 1);
+    CheckLinkShortName(Handle, &OnlyB);
     NtClose(Handle);
 
 Cleanup:
