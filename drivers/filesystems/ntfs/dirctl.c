@@ -559,7 +559,7 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
     PFILE_OBJECT FileObject;
     NTSTATUS Status = STATUS_SUCCESS;
     PFILE_RECORD_HEADER FileRecord;
-    ULONGLONG MFTRecord, OldMFTRecord = 0;
+    ULONGLONG MFTRecord;
     UNICODE_STRING Pattern;
     ULONG Written;
 
@@ -721,18 +721,9 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
 
         if (NT_SUCCESS(Status))
         {
-            /* HACK: files with both a short name and a long name are present twice in the index.
-             * Ignore the second entry, if it is immediately following the first one.
-             */
-            if (MFTRecord == OldMFTRecord)
-            {
-                DPRINT1("Ignoring duplicate MFT entry 0x%x\n", MFTRecord);
-                Ccb->Entry++;
-                ExFreeToNPagedLookasideList(&DeviceExtension->FileRecLookasideList, FileRecord);
-                continue;
-            }
-            OldMFTRecord = MFTRecord;
-
+            /* The index walk already skips DOS-only names, so every entry found
+             * here is a distinct name. Two of them may share an MFT record: those
+             * are hard links, and each one is listed. */
             Status = NtfsGetDirEntryInformation(DeviceExtension,
                                                 FileInformationClass,
                                                 FileRecord,
