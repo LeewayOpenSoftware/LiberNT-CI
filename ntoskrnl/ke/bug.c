@@ -10,6 +10,7 @@
 
 #include <ntoskrnl.h>
 #include <internal/dump.h>
+#include <internal/crashscr.h>
 
 #ifdef KDBG
 #include <kdbg/kdb.h>
@@ -1339,6 +1340,213 @@ KiDisplayBugCheckTransport(VOID)
 }
 #endif
 
+KI_CRASH_REPORT KiCrashReport;
+KI_CRASH_PROFILE KiCrashProfile;
+static KI_CRASH_SURFACE KiCrashSurface;
+static BOOLEAN KiCrashFrameDrawn;
+static volatile BOOLEAN KiCrashRenderActive;
+static KI_CRASH_DUMP_STATE KiCrashLastState = KiCrashDumpPreparing;
+static ULONG KiCrashLastPercent = MAXULONG;
+static CHAR KiCrashSymbolicName[64];
+
+static
+VOID
+KiCrashFillException(
+    _Inout_ PKI_CRASH_REPORT Report)
+{
+    switch (Report->BugCheckCode)
+    {
+        case KMODE_EXCEPTION_NOT_HANDLED:
+        case KERNEL_MODE_EXCEPTION_NOT_HANDLED:
+        case SYSTEM_THREAD_EXCEPTION_NOT_HANDLED:
+            Report->ExceptionCode = (NTSTATUS)Report->Parameters[0];
+            Report->ExceptionAddress = Report->Parameters[1];
+            break;
+
+        default:
+            break;
+    }
+}
+
+VOID
+NTAPI
+KiCrashScreenProgress(
+    _In_ KI_CRASH_DUMP_STATE State,
+    _In_ ULONG Percent,
+    _In_ NTSTATUS Status)
+{
+    KiCrashReport.Dump.State = State;
+    KiCrashReport.Dump.Percent = min(Percent, 100);
+    KiCrashReport.Dump.Status = Status;
+
+    if (!KiCrashFrameDrawn)
+        return;
+    if ((KiCrashReport.Dump.State == KiCrashLastState) &&
+        (KiCrashReport.Dump.Percent == KiCrashLastPercent))
+    {
+        return;
+    }
+    KiCrashLastState = KiCrashReport.Dump.State;
+    KiCrashLastPercent = KiCrashReport.Dump.Percent;
+
+    KiCrashRenderActive = TRUE;
+    KiCrashRenderProgress(&KiCrashReport, &KiCrashProfile, &KiCrashSurface);
+    KiCrashRenderActive = FALSE;
+}
+
+static
+KI_CRASH_TIER
+KiCrashDrawFrame(VOID)
+{
+    VID_CRASH_SURFACE VidSurface;
+    ULONG Tier = KiCrashTierG1;
+    BOOLEAN Drawn;
+
+    if (KiCrashProfile.Flags & KI_CRASH_PROFILE_FORCE_TIER)
+        Tier = max(Tier, KiCrashProfile.Flags & KI_CRASH_PROFILE_FORCE_TIER_MASK);
+    if (Tier >= KiCrashTierSerialOnly)
+        return KiCrashTierSerialOnly;
+    if (KiCrashProfile.Mode == KiCrashModeText)
+        return KiCrashTierG3;
+    if (!VidQueryCrashSurface(&VidSurface))
+        return KiCrashTierG3;
+
+    KiCrashSurface.Kind = KiCrashSurfaceLinear32;
+    KiCrashSurface.Base = VidSurface.Base;
+    KiCrashSurface.Stride = VidSurface.Stride;
+    KiCrashSurface.BitsPerPixel = 32;
+    KiCrashSurface.Width = VidSurface.Width;
+    KiCrashSurface.Height = VidSurface.Height;
+    KiCrashSurface.Dpi = VidSurface.Dpi;
+    KiCrashSurface.Flush = VidFlushCrashSurface;
+    KiCrashSurface.FlushContext = NULL;
+
+    for (; Tier < KiCrashTierG3; Tier++)
+    {
+        KiCrashSurface.Tier = (KI_CRASH_TIER)Tier;
+        KiCrashRenderActive = TRUE;
+        Drawn = KiCrashRenderFrame(&KiCrashReport, &KiCrashProfile, &KiCrashSurface);
+        KiCrashRenderActive = FALSE;
+        if (Drawn)
+        {
+            KiCrashFrameDrawn = TRUE;
+            return (KI_CRASH_TIER)Tier;
+        }
+    }
+
+    return KiCrashTierG3;
+}
+
+static
+VOID
+KiCrashFallbackScreen(
+    _In_z_ PCSTR NestedLine)
+{
+    VID_DISPLAY_INFO DisplayInfo;
+    CHAR Line[128];
+
+    if (!InbvIsBootDriverInstalled())
+        return;
+
+    InbvSuppressScreenText(FALSE);
+    InbvQueryDisplayInfo(&DisplayInfo);
+    InbvSolidColorFill(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1, BV_COLOR_BLUE);
+    InbvSetTextColor(BV_COLOR_WHITE);
+    InbvInstallDisplayStringFilter(NULL);
+    InbvEnableDisplayString(TRUE);
+    InbvSetScrollRegion(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1);
+
+    RtlStringCbPrintfA(Line,
+                       sizeof(Line),
+                       "\r\n*** STOP: 0x%08lX (0x%p,0x%p,0x%p,0x%p)\r\n",
+                       (ULONG)KiBugCheckData[0],
+                       (PVOID)KiBugCheckData[1],
+                       (PVOID)KiBugCheckData[2],
+                       (PVOID)KiBugCheckData[3],
+                       (PVOID)KiBugCheckData[4]);
+    InbvDisplayString(Line);
+    InbvDisplayString(NestedLine);
+}
+
+static
+VOID
+KiBuildCrashReport(
+    _In_ PKPRCB Prcb,
+    _In_opt_ PCSTR HardErrorCaption,
+    _In_opt_ PCSTR HardErrorMessage,
+    _In_opt_ PKTRAP_FRAME TrapFrame,
+    _In_ PCONTEXT Context,
+    _In_ BOOLEAN DoubleFault)
+{
+    PKI_CRASH_REPORT Report = &KiCrashReport;
+    ANSI_STRING Name;
+    PKTHREAD Thread;
+    PEPROCESS Process;
+    ULONG Index;
+
+    RtlZeroMemory(Report, sizeof(*Report));
+    Report->Version = KI_CRASH_REPORT_VERSION;
+    Report->BugCheckCode = (ULONG)KiBugCheckData[0];
+    for (Index = 0; Index < RTL_NUMBER_OF(Report->Parameters); Index++)
+        Report->Parameters[Index] = KiBugCheckData[Index + 1];
+
+    KiCrashSymbolicName[0] = ANSI_NULL;
+    if (KeGetBugMessageText(Report->BugCheckCode, &Name))
+    {
+        Index = min(Name.Length, sizeof(KiCrashSymbolicName) - 1);
+        RtlCopyMemory(KiCrashSymbolicName, Name.Buffer, Index);
+        KiCrashSymbolicName[Index] = ANSI_NULL;
+    }
+    Report->SymbolicName = KiCrashSymbolicName;
+    if (HardErrorCaption)
+        RtlStringCbCopyA(Report->HardErrorCaption, sizeof(Report->HardErrorCaption), HardErrorCaption);
+    if (HardErrorMessage)
+        RtlStringCbCopyA(Report->HardErrorMessage, sizeof(Report->HardErrorMessage), HardErrorMessage);
+
+    if (KiBugCheckDriver)
+    {
+        Report->ModuleConfidence = KiCrashModuleAttributed;
+        KeBugCheckUnicodeToAnsi(KiBugCheckDriver, Report->ModuleName, sizeof(Report->ModuleName));
+    }
+    /* TODO: module and offset from the trap PC when it lies in a non-kernel image (KiCrashModuleFromTrapPc) */
+
+    Thread = Prcb->CurrentThread;
+    if (Thread)
+    {
+        Process = (PEPROCESS)Thread->ApcState.Process;
+        if (Process)
+        {
+            RtlCopyMemory(Report->ProcessName, Process->ImageFileName,
+                          min(sizeof(Report->ProcessName) - 1, sizeof(Process->ImageFileName)));
+            Report->ProcessId = (ULONG_PTR)Process->UniqueProcessId;
+        }
+        Report->ThreadId = (ULONG_PTR)((PETHREAD)Thread)->Cid.UniqueThread;
+    }
+
+    Report->Processor = Prcb->Number;
+    Report->ProcessorCount = (ULONG)KeNumberProcessors;
+    Report->Irql = Prcb->DebuggerSavedIRQL;
+    Report->DebuggerAttached = KdDebuggerEnabled && !KdDebuggerNotPresent;
+    Report->DoubleFault = DoubleFault;
+    Report->InstructionPointer = TrapFrame ? KeGetTrapFramePc(TrapFrame) : KeGetContextPc(Context);
+    KiCrashFillException(Report);
+    Report->TrapFrame = TrapFrame;
+    Report->Context = Context;
+
+    Report->BuildNumber = NtBuildNumber & 0xFFFF;
+    /* TODO: LbiRevision from the build identity once the kernel carries it */
+    Report->Architecture = IMAGE_FILE_MACHINE_NATIVE;
+    /* TODO: IncidentHash from code, module and backtrace (S6) */
+    Report->Dump.State = KiCrashDumpPreparing;
+
+    KiCrashProfile.Mode = (KI_CRASH_MODE)KiCrashScreenMode;
+    KiCrashProfile.Style = (KiCrashScreenStyle == CRASH_SCREEN_STYLE_SERVER) ? KiCrashStyleServer :
+                           (KiCrashScreenStyle == CRASH_SCREEN_STYLE_OBSIDIAN) ? KiCrashStyleObsidian :
+                           KiCrashStyleOrosiBlue;
+    KiCrashProfile.Language = (KI_CRASH_LANGUAGE)KiCrashScreenLang;
+    KiCrashProfile.Flags = 0;
+}
+
 VOID
 NTAPI
 KiDisplayBlueScreen(IN ULONG MessageId,
@@ -1385,16 +1593,25 @@ KiDisplayBlueScreen(IN ULONG MessageId,
             InbvAcquireDisplayOwnership();
             InbvResetDisplay();
 
-            /* Display blue screen */
-            InbvSolidColorFill(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1, BV_COLOR_BLUE);
-            InbvSetTextColor(BV_COLOR_WHITE);
-            InbvInstallDisplayStringFilter(NULL);
-            InbvEnableDisplayString(TRUE);
-            InbvSetScrollRegion(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1);
+            if (KiCrashDrawFrame() != KiCrashTierG3)
+            {
+                InbvInstallDisplayStringFilter(NULL);
+                InbvSuppressScreenText(TRUE);
+                InbvEnableDisplayString(TRUE);
+            }
+            else
+            {
+                /* Display blue screen */
+                InbvSolidColorFill(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1, BV_COLOR_BLUE);
+                InbvSetTextColor(BV_COLOR_WHITE);
+                InbvInstallDisplayStringFilter(NULL);
+                InbvEnableDisplayString(TRUE);
+                InbvSetScrollRegion(0, 0, DisplayInfo.Width - 1, DisplayInfo.Height - 1);
 #ifndef _WINKD_
-            if (KdDisplayTransportKey(FALSE))
-                InbvSetScrollRegion(0, DisplayInfo.CharacterHeight, DisplayInfo.Width - 1, DisplayInfo.Height - 1);
+                if (KdDisplayTransportKey(FALSE))
+                    InbvSetScrollRegion(0, DisplayInfo.CharacterHeight, DisplayInfo.Width - 1, DisplayInfo.Height - 1);
 #endif
+            }
         }
     }
 
@@ -1460,6 +1677,52 @@ KiDisplayBlueScreen(IN ULONG MessageId,
 #endif
 }
 
+static
+DECLSPEC_NORETURN
+VOID
+KiHandleNestedBugCheck(
+    _In_ ULONG BugCheckCode,
+    _In_ ULONG_PTR BugCheckParameter1,
+    _In_ ULONG_PTR BugCheckParameter2,
+    _In_ ULONG_PTR BugCheckParameter3,
+    _In_ ULONG_PTR BugCheckParameter4)
+{
+    CHAR Line[128];
+    KIRQL OldIrql;
+
+    _disable();
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+
+    RtlStringCbPrintfA(Line,
+                       sizeof(Line),
+                       "\r\n*** Nested STOP: 0x%08lX (0x%p,0x%p,0x%p,0x%p)\r\n",
+                       BugCheckCode,
+                       (PVOID)BugCheckParameter1,
+                       (PVOID)BugCheckParameter2,
+                       (PVOID)BugCheckParameter3,
+                       (PVOID)BugCheckParameter4);
+    KiLogBugCheckString(Line);
+
+    if (KiCrashRenderActive)
+    {
+        KiCrashRenderActive = FALSE;
+        KiCrashFrameDrawn = FALSE;
+        KiCrashFallbackScreen(Line);
+    }
+
+    KeBugCheckOwnerRecursionCount++;
+    if (KeBugCheckOwnerRecursionCount == 1)
+        KiDoBugCheckCallbacks();
+    else if (KeBugCheckOwnerRecursionCount > 2)
+        for (;;) HalHaltSystem();
+
+#ifndef _WINKD_
+    KdEnableBugCheckDebugger();
+#endif
+    KiBugCheckDebugBreak(DBG_STATUS_BUGCHECK_SECOND);
+    for (;;) HalHaltSystem();
+}
+
 DECLSPEC_NORETURN
 VOID
 NTAPI
@@ -1486,7 +1749,15 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
     KIRQL OldIrql;
 
     if (!KiClaimBugCheckEntry(Prcb))
+    {
+        if (KiIsBugCheckEntryOwner(Prcb))
+            KiHandleNestedBugCheck(BugCheckCode,
+                                   BugCheckParameter1,
+                                   BugCheckParameter2,
+                                   BugCheckParameter3,
+                                   BugCheckParameter4);
         for (;;) HalHaltSystem();
+    }
 
     if (KiHasFreezeFailure())
     {
@@ -1884,6 +2155,8 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
 
         if (KiHasFreezeFailure())
             for (;;) HalHaltSystem();
+
+        KiBuildCrashReport(Prcb, HardErrCaption, HardErrMessage, TrapFrame, &Context, IsDoubleFault);
 
         /* Display the BSOD */
         KiDisplayBlueScreen(MessageId, IsHardError, HardErrCaption, HardErrMessage, TrapFrame, &Context);
