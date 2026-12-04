@@ -63,7 +63,7 @@ PrintAllVCNs(PDEVICE_EXTENSION Vcb,
     // loop through all the nodes
     for (i = 0; i < BufferSize; i += NodeSize)
     {
-        NTSTATUS Status = FixupUpdateSequenceArray(Vcb, &CurrentNode->Ntfs);
+        NTSTATUS Status = FixupUpdateSequenceArray(Vcb, &CurrentNode->Ntfs, Vcb->NtfsInfo.BytesPerIndexRecord);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("ERROR: Fixing fixup failed!\n");
@@ -574,7 +574,7 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
     NT_ASSERT(NodeBuffer->VCN == *VCN);
 
     // Apply the fixup array to the node buffer
-    Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs);
+    Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs, Vcb->NtfsInfo.BytesPerIndexRecord);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Couldn't apply fixup array to index node buffer!\n");

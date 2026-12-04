@@ -1950,7 +1950,7 @@ ReadFileRecord(PDEVICE_EXTENSION Vcb,
 
     /* Apply update sequence array fixups. */
     DPRINT("Sequence number: %u\n", file->SequenceNumber);
-    return FixupUpdateSequenceArray(Vcb, &file->Ntfs);
+    return FixupUpdateSequenceArray(Vcb, &file->Ntfs, Vcb->NtfsInfo.BytesPerFileRecord);
 }
 
 
@@ -2310,7 +2310,7 @@ UpdateIndexEntryFileName(PDEVICE_EXTENSION Vcb,
     for (RecordOffset = 0; RecordOffset < IndexAllocationSize; RecordOffset += IndexBlockSize)
     {
         ReadAttribute(Vcb, IndexAllocationCtx, RecordOffset, IndexRecord, IndexBlockSize);
-        Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexRecord)->Ntfs);
+        Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexRecord)->Ntfs, Vcb->NtfsInfo.BytesPerIndexRecord);
         if (!NT_SUCCESS(Status))
         {
             break;
@@ -2415,7 +2415,7 @@ UpdateFileRecord(PDEVICE_EXTENSION Vcb,
     }
 
     // remove the fixup array (so the file record pointer can still be used)
-    FixupUpdateSequenceArray(Vcb, &FileRecord->Ntfs);
+    FixupUpdateSequenceArray(Vcb, &FileRecord->Ntfs, Vcb->NtfsInfo.BytesPerFileRecord);
 
     return Status;
 }
@@ -2423,12 +2423,28 @@ UpdateFileRecord(PDEVICE_EXTENSION Vcb,
 
 NTSTATUS
 FixupUpdateSequenceArray(PDEVICE_EXTENSION Vcb,
-                         PNTFS_RECORD_HEADER Record)
+                         PNTFS_RECORD_HEADER Record,
+                         ULONG RecordLength)
 {
     USHORT *USA;
     USHORT USANumber;
     USHORT USACount;
     USHORT *Block;
+
+    /* The record comes from disk: the update sequence array must fit inside
+     * this record and its count must match the record's sector count exactly
+     * (one entry per sector, plus the sequence number), or the fixup loop
+     * would read and write far past the buffer. */
+    if (RecordLength < Vcb->NtfsInfo.BytesPerSector ||
+        Record->UsaCount != RecordLength / Vcb->NtfsInfo.BytesPerSector + 1 ||
+        Record->UsaOffset < sizeof(NTFS_RECORD_HEADER) ||
+        (Record->UsaOffset & 1) != 0 ||
+        (ULONG)Record->UsaOffset + 2 * (ULONG)Record->UsaCount > RecordLength)
+    {
+        DPRINT1("FixupUpdateSequenceArray: rejecting bad update sequence (offset %u, count %u, record %lu)\n",
+                Record->UsaOffset, Record->UsaCount, RecordLength);
+        return STATUS_UNSUCCESSFUL;
+    }
 
     USA = (USHORT*)((PCHAR)Record + Record->UsaOffset);
     USANumber = *(USA++);
@@ -3899,7 +3915,7 @@ BrowseSubNodeIndexEntries(PNTFS_VCB Vcb,
     }
 
     // Apply the fixup array to the index record
-    Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexRecord)->Ntfs);
+    Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexRecord)->Ntfs, Vcb->NtfsInfo.BytesPerIndexRecord);
     if (!NT_SUCCESS(Status))
     {
         ExFreePoolWithTag(IndexRecord, TAG_NTFS);
@@ -4458,7 +4474,7 @@ NtfsIndexNodeIsEmpty(
         return STATUS_FILE_CORRUPT_ERROR;
     }
 
-    Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexBuffer)->Ntfs);
+    Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexBuffer)->Ntfs, Vcb->NtfsInfo.BytesPerIndexRecord);
     if (NT_SUCCESS(Status) &&
         FIELD_OFFSET(INDEX_BUFFER, Header) + IndexBuffer->Header.TotalSizeOfEntries > IndexBlockSize)
     {
