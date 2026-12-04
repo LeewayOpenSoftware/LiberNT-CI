@@ -392,9 +392,9 @@ TestUserBufferProbe(VOID)
 }
 
 static VOID
-CountAdjacentLinks(_In_ HANDLE Handle, _In_ BOOLEAN SingleEntry, _Out_ PULONG SeenA, _Out_ PULONG SeenB)
+CountAdjacentLinks(_In_ HANDLE Handle, _In_ PUNICODE_STRING Filter, _In_ BOOLEAN SingleEntry,
+                   _Out_ PULONG SeenA, _Out_ PULONG SeenB)
 {
-    UNICODE_STRING Filter = RTL_CONSTANT_STRING(L"hl_*");
     UNICODE_STRING NameA = RTL_CONSTANT_STRING(L"hl_a.txt");
     UNICODE_STRING NameB = RTL_CONSTANT_STRING(L"hl_b.txt");
     UNICODE_STRING Name;
@@ -414,7 +414,7 @@ CountAdjacentLinks(_In_ HANDLE Handle, _In_ BOOLEAN SingleEntry, _Out_ PULONG Se
         /* The first call sets the filter and restarts the scan on the same handle */
         Status = NtQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatus,
                                       &Buffer, sizeof(Buffer), FileDirectoryInformation,
-                                      SingleEntry, Calls == 0 ? &Filter : NULL, Calls == 0);
+                                      SingleEntry, Calls == 0 ? Filter : NULL, Calls == 0);
         if (Status == STATUS_NO_MORE_FILES)
             break;
         ok_hex(Status, STATUS_SUCCESS);
@@ -444,6 +444,8 @@ TestAdjacentHardLinks(VOID)
     UNICODE_STRING NtDir;
     OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK IoStatus;
+    UNICODE_STRING Both = RTL_CONSTANT_STRING(L"hl_*");
+    UNICODE_STRING OnlyB = RTL_CONSTANT_STRING(L"hl_b*");
     HANDLE Handle, File;
     NTSTATUS Status;
     ULONG SeenA, SeenB;
@@ -485,18 +487,33 @@ TestAdjacentHardLinks(VOID)
     Status = NtOpenFile(&Handle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &Attributes, &IoStatus,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeUnicodeString(&NtDir);
+        goto Cleanup;
+    }
+
+    /* Two names of one file sort next to each other in the index; Windows lists
+     * both, one call at a time and in a single buffer alike. */
+    CountAdjacentLinks(Handle, &Both, TRUE, &SeenA, &SeenB);
+    ok_long(SeenA, 1);
+    ok_long(SeenB, 1);
+    CountAdjacentLinks(Handle, &Both, FALSE, &SeenA, &SeenB);
+    ok_long(SeenA, 1);
+    ok_long(SeenB, 1);
+    NtClose(Handle);
+
+    /* Each entry carries the name that matched, never the file's other name */
+    Status = NtOpenFile(&Handle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &Attributes, &IoStatus,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
     RtlFreeUnicodeString(&NtDir);
     ok_hex(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
-
-    /* Two names of one file sort next to each other in the index; Windows lists
-     * both, one call at a time and in a single buffer alike. */
-    CountAdjacentLinks(Handle, TRUE, &SeenA, &SeenB);
-    ok_long(SeenA, 1);
-    ok_long(SeenB, 1);
-    CountAdjacentLinks(Handle, FALSE, &SeenA, &SeenB);
-    ok_long(SeenA, 1);
+    CountAdjacentLinks(Handle, &OnlyB, TRUE, &SeenA, &SeenB);
+    ok_long(SeenA, 0);
     ok_long(SeenB, 1);
     NtClose(Handle);
 

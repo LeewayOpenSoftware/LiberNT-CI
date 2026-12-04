@@ -3811,6 +3811,18 @@ DumpIndexEntry(PINDEX_ENTRY_ATTRIBUTE IndexEntry)
 }
 #endif
 
+static VOID
+NtfsCopyIndexMatch(PNTFS_INDEX_MATCH Match, PINDEX_ENTRY_ATTRIBUTE IndexEntry)
+{
+    if (Match == NULL)
+        return;
+
+    Match->NameType = IndexEntry->FileName.NameType;
+    Match->NameLength = IndexEntry->FileName.NameLength * sizeof(WCHAR);
+    ASSERT(Match->NameLength <= sizeof(Match->Name));
+    RtlCopyMemory(Match->Name, IndexEntry->FileName.Name, Match->NameLength);
+}
+
 NTSTATUS
 BrowseSubNodeIndexEntries(PNTFS_VCB Vcb,
                           PFILE_RECORD_HEADER MftRecord,
@@ -3823,7 +3835,8 @@ BrowseSubNodeIndexEntries(PNTFS_VCB Vcb,
                           PULONG CurrentEntry,
                           BOOLEAN DirSearch,
                           BOOLEAN CaseSensitive,
-                          ULONGLONG *OutMFTIndex)
+                          ULONGLONG *OutMFTIndex,
+                          PNTFS_INDEX_MATCH Match)
 {
     PINDEX_BUFFER IndexRecord;
     ULONGLONG Offset;
@@ -3936,7 +3949,8 @@ BrowseSubNodeIndexEntries(PNTFS_VCB Vcb,
                                                    CurrentEntry,
                                                    DirSearch,
                                                    CaseSensitive,
-                                                   OutMFTIndex);
+                                                   OutMFTIndex,
+                                                   Match);
                 if (NT_SUCCESS(Status))
                 {
                     ExFreePoolWithTag(IndexRecord, TAG_NTFS);
@@ -3957,6 +3971,7 @@ BrowseSubNodeIndexEntries(PNTFS_VCB Vcb,
         {
             *StartEntry = *CurrentEntry;
             *OutMFTIndex = (IndexEntry->Data.Directory.IndexedFile & NTFS_MFT_MASK);
+            NtfsCopyIndexMatch(Match, IndexEntry);
             ExFreePoolWithTag(IndexRecord, TAG_NTFS);
             return STATUS_SUCCESS;
         }
@@ -3984,7 +3999,8 @@ BrowseIndexEntries(PDEVICE_EXTENSION Vcb,
                    PULONG CurrentEntry,
                    BOOLEAN DirSearch,
                    BOOLEAN CaseSensitive,
-                   ULONGLONG *OutMFTIndex)
+                   ULONGLONG *OutMFTIndex,
+                   PNTFS_INDEX_MATCH Match)
 {
     NTSTATUS Status;
     PINDEX_ENTRY_ATTRIBUTE IndexEntry;
@@ -4086,7 +4102,8 @@ BrowseIndexEntries(PDEVICE_EXTENSION Vcb,
                                                    CurrentEntry,
                                                    DirSearch,
                                                    CaseSensitive,
-                                                   OutMFTIndex);
+                                                   OutMFTIndex,
+                                                   Match);
 
                 /* Anything other than "not in this subtree" means we gave up on
                  * a subtree that may well have held the entry */
@@ -4118,6 +4135,7 @@ BrowseIndexEntries(PDEVICE_EXTENSION Vcb,
         {
             *StartEntry = *CurrentEntry;
             *OutMFTIndex = (IndexEntry->Data.Directory.IndexedFile & NTFS_MFT_MASK);
+            NtfsCopyIndexMatch(Match, IndexEntry);
             if (IndexAllocationContext)
             {
                 ExFreePoolWithTag(BitmapMem, TAG_NTFS);
@@ -4155,6 +4173,20 @@ NtfsFindMftRecord(PDEVICE_EXTENSION Vcb,
                   BOOLEAN DirSearch,
                   BOOLEAN CaseSensitive,
                   ULONGLONG *OutMFTIndex)
+{
+    return NtfsFindMftRecordEx(Vcb, MFTIndex, FileName, FirstEntry, DirSearch,
+                               CaseSensitive, OutMFTIndex, NULL);
+}
+
+NTSTATUS
+NtfsFindMftRecordEx(PDEVICE_EXTENSION Vcb,
+                    ULONGLONG MFTIndex,
+                    PUNICODE_STRING FileName,
+                    PULONG FirstEntry,
+                    BOOLEAN DirSearch,
+                    BOOLEAN CaseSensitive,
+                    ULONGLONG *OutMFTIndex,
+                    PNTFS_INDEX_MATCH Match)
 {
     PFILE_RECORD_HEADER MftRecord;
     PNTFS_ATTR_CONTEXT IndexRootCtx;
@@ -4224,7 +4256,8 @@ NtfsFindMftRecord(PDEVICE_EXTENSION Vcb,
                                 &CurrentEntry,
                                 DirSearch,
                                 CaseSensitive,
-                                OutMFTIndex);
+                                OutMFTIndex,
+                                Match);
 
     ExFreePoolWithTag(IndexRecord, TAG_NTFS);
     ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, MftRecord);
@@ -4366,7 +4399,8 @@ NtfsFindFileAt(PDEVICE_EXTENSION Vcb,
                PFILE_RECORD_HEADER *FileRecord,
                PULONGLONG MFTIndex,
                ULONGLONG CurrentMFTIndex,
-               BOOLEAN CaseSensitive)
+               BOOLEAN CaseSensitive,
+               PNTFS_INDEX_MATCH Match)
 {
     NTSTATUS Status;
 
@@ -4379,7 +4413,7 @@ NtfsFindFileAt(PDEVICE_EXTENSION Vcb,
            CurrentMFTIndex,
            (CaseSensitive ? "TRUE" : "FALSE"));
 
-    Status = NtfsFindMftRecord(Vcb, CurrentMFTIndex, SearchPattern, FirstEntry, TRUE, CaseSensitive, &CurrentMFTIndex);
+    Status = NtfsFindMftRecordEx(Vcb, CurrentMFTIndex, SearchPattern, FirstEntry, TRUE, CaseSensitive, &CurrentMFTIndex, Match);
     if (!NT_SUCCESS(Status))
     {
         DPRINT("NtfsFindFileAt: NtfsFindMftRecord() failed with status 0x%08lx\n", Status);

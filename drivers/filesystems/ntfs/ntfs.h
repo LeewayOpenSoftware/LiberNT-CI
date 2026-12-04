@@ -410,6 +410,15 @@ typedef struct
     WCHAR Name[1];
 } FILENAME_ATTRIBUTE, *PFILENAME_ATTRIBUTE;
 
+/* The index entry a directory search matched: with hard links, one MFT record
+ * has several names, and only the entry tells which one was found. */
+typedef struct _NTFS_INDEX_MATCH
+{
+    UCHAR NameType;
+    USHORT NameLength; /* in bytes */
+    WCHAR Name[255];
+} NTFS_INDEX_MATCH, *PNTFS_INDEX_MATCH;
+
 typedef struct
 {
     ULONG FirstEntryOffset;
@@ -1447,7 +1456,8 @@ NtfsFindFileAt(PDEVICE_EXTENSION Vcb,
                PFILE_RECORD_HEADER *FileRecord,
                PULONGLONG MFTIndex,
                ULONGLONG CurrentMFTIndex,
-               BOOLEAN CaseSensitive);
+               BOOLEAN CaseSensitive,
+               PNTFS_INDEX_MATCH Match);
 
 NTSTATUS
 NtfsIsDirectoryEmpty(
@@ -1463,6 +1473,16 @@ NtfsFindMftRecord(PDEVICE_EXTENSION Vcb,
                   BOOLEAN DirSearch,
                   BOOLEAN CaseSensitive,
                   ULONGLONG *OutMFTIndex);
+
+NTSTATUS
+NtfsFindMftRecordEx(PDEVICE_EXTENSION Vcb,
+                    ULONGLONG MFTIndex,
+                    PUNICODE_STRING FileName,
+                    PULONG FirstEntry,
+                    BOOLEAN DirSearch,
+                    BOOLEAN CaseSensitive,
+                    ULONGLONG *OutMFTIndex,
+                    PNTFS_INDEX_MATCH Match);
 
 /* misc.c */
 
