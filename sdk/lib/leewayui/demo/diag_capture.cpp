@@ -32,8 +32,8 @@ static void capture_drain(int timeout_ms)
     }
 }
 
-static HRESULT CALLBACK ex(UINT32 id, void *c){ (void)id;(void)c; return S_OK; }
-static HRESULT CALLBACK st(UINT32 id, LeewayUICommandState *s, void *c){ (void)id;(void)c; s->enabled=TRUE; return S_OK; }
+static HRESULT ex(UINT32 id, void *c){ (void)id;(void)c; return S_OK; }
+static HRESULT st(UINT32 id, LeewayUICommandState *s, void *c){ (void)id;(void)c; s->enabled=TRUE; return S_OK; }
 
 int main(void)
 {

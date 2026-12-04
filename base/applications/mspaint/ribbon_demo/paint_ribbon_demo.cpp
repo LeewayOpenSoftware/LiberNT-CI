@@ -318,7 +318,7 @@ static void Command(UINT id)
     LeewayRibbonInvalidateAll(g_rib);
 }
 
-static HRESULT WINAPI OnExecute(UINT32 id, void *)
+static HRESULT OnExecute(UINT32 id, void *)
 {
     if (id == LWUI_APPMENU || id == LWUI_QAT_CUSTOMIZE || id == LWUI_RIBBON_MINIMIZE)
         return S_OK;
@@ -326,7 +326,7 @@ static HRESULT WINAPI OnExecute(UINT32 id, void *)
     return S_OK;
 }
 
-static HRESULT WINAPI OnQueryState(UINT32 id, LeewayUICommandState *st, void *)
+static HRESULT OnQueryState(UINT32 id, LeewayUICommandState *st, void *)
 {
     static WCHAR zoomLabel[16];
     st->enabled = TRUE;

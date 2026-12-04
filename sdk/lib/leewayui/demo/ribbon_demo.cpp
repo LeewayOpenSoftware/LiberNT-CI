@@ -50,7 +50,7 @@ static const COLORREF kPalette[16] = {
     RGB(255,255,255), RGB(191,191,191), RGB(127,127,127), RGB(89,89,89),
 };
 
-static HRESULT CALLBACK OnGalleryDraw(UINT32 cmd, UINT32 item, HDC hdc, const RECT *cell, COLORREF fg, UINT32 dpi, void *ctx)
+static HRESULT OnGalleryDraw(UINT32 cmd, UINT32 item, HDC hdc, const RECT *cell, COLORREF fg, UINT32 dpi, void *ctx)
 {
     (void)cmd; (void)ctx;
     int w = dpi ? (int)((dpi + 48) / 96) : 1; if (w < 1) w = 1;
@@ -70,14 +70,14 @@ static HRESULT CALLBACK OnGalleryDraw(UINT32 cmd, UINT32 item, HDC hdc, const RE
     SelectObject(hdc,op); SelectObject(hdc,ob); DeleteObject(pen); return S_OK;
 }
 
-static void CALLBACK OnRecentOpen(const WCHAR *path, void *ctx)
+static void OnRecentOpen(const WCHAR *path, void *ctx)
 {
     (void)ctx;
     swprintf(g_status, 256, L"open recent: %s", path);
     OutputDebugStringW(g_status);
 }
 
-static HRESULT CALLBACK OnExecute(UINT32 id, void *ctx)
+static HRESULT OnExecute(UINT32 id, void *ctx)
 {
     (void)ctx;
     if (id >= COL_BLACK && id < COL_BLACK + 16) {
@@ -100,7 +100,7 @@ static HRESULT CALLBACK OnExecute(UINT32 id, void *ctx)
     return S_OK;
 }
 
-static HRESULT CALLBACK OnState(UINT32 id, LeewayUICommandState *st, void *ctx)
+static HRESULT OnState(UINT32 id, LeewayUICommandState *st, void *ctx)
 {
     (void)ctx;
     st->enabled = TRUE;
