@@ -34,6 +34,7 @@ list(APPEND SOURCE
     LockServiceDatabase.c
     LookupAccountName.c
     LookupAccountSid.c
+    LsaLookupLowIntegrity.c
     MachineGuid.c
     NotifyBootConfigStatus.c
     WindowsVersionValues.c
