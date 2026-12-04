@@ -238,11 +238,44 @@ Done:
 }
 
 
+/* Clear and backup destroy or export the log with the service's rights; as
+ * on Windows they are limited to administrators (or LocalSystem). */
+static BOOL
+ElfCallerIsAdmin(VOID)
+{
+    BYTE SidBuffer[SECURITY_MAX_SID_SIZE];
+    DWORD SidSize;
+    HANDLE Token = NULL;
+    BOOL Member = FALSE;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        Token = NULL;
+    RpcRevertToSelf();
+    if (Token == NULL)
+        return FALSE;
+
+    SidSize = sizeof(SidBuffer);
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, SidBuffer, &SidSize))
+        CheckTokenMembership(Token, SidBuffer, &Member);
+    if (!Member)
+    {
+        SidSize = sizeof(SidBuffer);
+        if (CreateWellKnownSid(WinLocalSystemSid, NULL, SidBuffer, &SidSize))
+            CheckTokenMembership(Token, SidBuffer, &Member);
+    }
+    CloseHandle(Token);
+
+    return Member;
+}
+
 static PLOGHANDLE
 ElfGetLogHandleEntryByHandle(IELF_HANDLE EventLogHandle)
 {
     PLIST_ENTRY CurrentEntry;
     PLOGHANDLE Handle, pLogHandle = NULL;
+
 
     EnterCriticalSection(&LogHandleListCs);
 
@@ -302,6 +335,7 @@ ElfrClearELFW(
     PRPC_UNICODE_STRING BackupFileName)
 {
     PLOGHANDLE pLogHandle;
+    NTSTATUS Status;
 
     DPRINT("ElfrClearELFW()\n");
 
@@ -313,8 +347,17 @@ ElfrClearELFW(
     if (pLogHandle->Flags & LOG_HANDLE_BACKUP_FILE)
         return STATUS_INVALID_HANDLE;
 
-    return LogfClearFile(pLogHandle->LogFile,
-                         (PUNICODE_STRING)BackupFileName);
+    if (!ElfCallerIsAdmin())
+        return STATUS_ACCESS_DENIED;
+
+    /* Any backup written on the way out is created with the caller's rights */
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return STATUS_ACCESS_DENIED;
+    Status = LogfClearFile(pLogHandle->LogFile,
+                           (PUNICODE_STRING)BackupFileName);
+    RpcRevertToSelf();
+
+    return Status;
 }
 
 
@@ -326,6 +369,7 @@ ElfrBackupELFW(
     PRPC_UNICODE_STRING BackupFileName)
 {
     PLOGHANDLE pLogHandle;
+    NTSTATUS Status;
 
     DPRINT("ElfrBackupELFW()\n");
 
@@ -333,8 +377,17 @@ ElfrBackupELFW(
     if (!pLogHandle)
         return STATUS_INVALID_HANDLE;
 
-    return LogfBackupFile(pLogHandle->LogFile,
-                          (PUNICODE_STRING)BackupFileName);
+    if (!ElfCallerIsAdmin())
+        return STATUS_ACCESS_DENIED;
+
+    /* The backup file is created with the caller's rights, not the service's */
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return STATUS_ACCESS_DENIED;
+    Status = LogfBackupFile(pLogHandle->LogFile,
+                            (PUNICODE_STRING)BackupFileName);
+    RpcRevertToSelf();
+
+    return Status;
 }
 
 
