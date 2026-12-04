@@ -636,6 +636,9 @@ RunSetup(VOID);
 VOID
 WlRunSetupAccountRetire(VOID);
 
+VOID
+WlClearStaleUpgradeMarker(VOID);
+
 /* shutdown.h */
 DWORD
 TerminateSystemShutdown(VOID);
