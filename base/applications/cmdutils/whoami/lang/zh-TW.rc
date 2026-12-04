@@ -24,6 +24,7 @@ BEGIN
     IDS_TP_WELL_KNOWN_GROUP "已知群組"
     IDS_TP_ALIAS "別名"
     IDS_TP_LABEL "標籤"
+    IDS_TP_UNKNOWN "Unknown"
 
     /* [!] important note from the programmer: the program tries to remove
        the last ', ' after concatenating, so keep than in mind when translating.

@@ -23,6 +23,7 @@ BEGIN
     IDS_TP_WELL_KNOWN_GROUP "既知のグループ"
     IDS_TP_ALIAS "エイリアス"
     IDS_TP_LABEL "ラベル"
+    IDS_TP_UNKNOWN "Unknown"
 
     /* [!] important note from the programmer: the program tries to remove
        the last ', ' after concatenating, so keep than in mind when translating.

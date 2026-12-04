@@ -18,6 +18,7 @@ BEGIN
     IDS_TP_WELL_KNOWN_GROUP "Хорошо известная группа"
     IDS_TP_ALIAS "Псевдоним"
     IDS_TP_LABEL "Метка"
+    IDS_TP_UNKNOWN "Unknown"
 
     /* [!] important note from the programmer: the program tries to remove
        the last ', ' after concatenating, so keep than in mind when translating.
