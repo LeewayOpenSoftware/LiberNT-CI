@@ -373,17 +373,17 @@ NtfsGetBothDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
             }
         }
 
-        if (OverrideName == NULL && ShortFileName)
+        if (OverrideName == NULL && ShortFileName &&
+            ShortFileName->NameLength <= ARRAYSIZE(Info->ShortName))
         {
             /* Should we upcase the filename? */
-            ASSERT(ShortFileName->NameLength <= ARRAYSIZE(Info->ShortName));
             Info->ShortNameLength = ShortFileName->NameLength * sizeof(WCHAR);
             RtlCopyMemory(Info->ShortName, ShortFileName->Name, Info->ShortNameLength);
         }
-        else if (OverrideName != NULL && ShortName != NULL && ShortName->Length != 0)
+        else if (OverrideName != NULL && ShortName != NULL && ShortName->Length != 0 &&
+                 ShortName->Length <= sizeof(Info->ShortName))
         {
             /* The caller knows which name matched and therefore its 8.3 name */
-            ASSERT(ShortName->Length <= sizeof(Info->ShortName));
             Info->ShortNameLength = (CCHAR)ShortName->Length;
             RtlCopyMemory(Info->ShortName, ShortName->Buffer, ShortName->Length);
         }
