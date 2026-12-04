@@ -333,6 +333,55 @@ TestDesktopGrant(VOID)
     EndChild(dwChild);
 }
 
+/* SECL_REQUEST carries DWORD_PTR handles, so like the appinfo broker a 32-bit (WOW64) caller
+ * desyncs the 64-bit service's request unmarshal and faults with RPC_X_INVALID_BOUND (1734)
+ * before the logon. A deliberately wrong password fails at logon AFTER the unmarshal, so this
+ * exercises the wire with no child created. Not skipped; live cross-bitness gate when the i386
+ * apitest runs on an amd64 image. */
+static
+VOID
+TestWow64Wire(VOID)
+{
+    SECL_REQUEST Request;
+    SECL_RESPONSE Response;
+    handle_t hBinding;
+    DWORD dwError;
+
+    hBinding = BindSeclogon();
+    if (hBinding == NULL)
+    {
+        skip("The secondary logon service is not reachable\n");
+        return;
+    }
+
+    ZeroMemory(&Request, sizeof(Request));
+    ZeroMemory(&Response, sizeof(Response));
+    Request.Username = TEST_USER;
+    Request.Domain = L".";
+    Request.Password = L"wrong-password-wire-check";
+    Request.CommandLine = ChildCommandLine;
+    Request.dwCreationFlags = CREATE_SUSPENDED;
+    Request.dwProcessId = GetCurrentProcessId();
+
+    RpcTryExcept
+    {
+        SeclCreateProcessWithLogonW(hBinding, &Request, &Response);
+        dwError = Response.dwError;
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = RpcExceptionCode();
+    }
+    RpcEndExcept;
+    RpcBindingFree(&hBinding);
+
+    ok(dwError != RPC_X_INVALID_BOUND,
+       "seclogon request faulted with RPC_X_INVALID_BOUND (1734): a SECL_REQUEST field has a different wire size across bitness\n");
+    trace("seclogon WOW64 wire check: SeclCreateProcessWithLogonW returned %lu (bad password, expected a logon failure)\n", dwError);
+    if (dwError == ERROR_SUCCESS && Response.dwProcessId != 0)
+        EndChild(Response.dwProcessId);
+}
+
 START_TEST(SeclogonCaller)
 {
     USER_INFO_1 User = {0};
@@ -362,6 +411,7 @@ START_TEST(SeclogonCaller)
         return;
 
     StartSeclogon();
+    TestWow64Wire();
     TestForeignProcess();
     TestOtherSession();
     TestDesktopGrant();
