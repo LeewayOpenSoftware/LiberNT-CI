@@ -633,6 +633,9 @@ GetSetupType(VOID);
 BOOL
 RunSetup(VOID);
 
+VOID
+WlRunSetupAccountRetire(VOID);
+
 /* shutdown.h */
 DWORD
 TerminateSystemShutdown(VOID);
