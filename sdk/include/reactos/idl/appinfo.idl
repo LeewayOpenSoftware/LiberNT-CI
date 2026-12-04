@@ -17,21 +17,13 @@ typedef struct _APPINFO_LAUNCH_REQUEST
     [string] WCHAR *Desktop;
     DWORD dwCreationFlags;
     DWORD dwShowCmd;
-    /* Pointer-sized in memory but a fixed 4 bytes on the wire (FC_UINT3264), so a 32-bit
-     * (WOW64) client and the 64-bit service agree on the request layout. DWORD_PTR from
-     * ms-dtyp.idl resolves to a concrete __int64/ULONG per build arch, which marshals as
-     * FC_HYPER (8 bytes) on amd64 but FC_ULONG (4 bytes) on i386; a cross-bitness call then
-     * desynchronises right here and the server faults the conformant strings that follow with
-     * RPC_X_INVALID_BOUND. An HWND is always 32-bit-representable, so no value is lost. */
-    unsigned __int3264 hwndOwner;
+    unsigned __int3264 hwndOwner;   /* unsigned __int3264: same 4-byte wire on i386 and amd64 (cross-bitness NDR) */
     DWORD dwDesktopInherited;
 } APPINFO_LAUNCH_REQUEST, *PAPPINFO_LAUNCH_REQUEST;
 
 typedef struct _APPINFO_LAUNCH_RESPONSE
 {
-    /* 4 bytes on the wire, pointer-sized in memory (see hwndOwner above); a process/thread
-     * handle is always 32-bit-representable. */
-    unsigned __int3264 hProcess;
+    unsigned __int3264 hProcess;    /* unsigned __int3264: same 4-byte wire on i386 and amd64 (cross-bitness NDR) */
     unsigned __int3264 hThread;
     DWORD dwProcessId;
     DWORD dwThreadId;
