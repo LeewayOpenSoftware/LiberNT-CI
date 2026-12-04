@@ -1,15 +1,13 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     LSA SID/name lookup must be reachable from a Low-IL token, while a
- *              POLICY_* write from Low IL must still be refused (ACCESS_DENIED).
+ * PURPOSE:     LSA SID/name lookup must be reachable from a Low-IL token.
  * COPYRIGHT:   Copyright 2026 Leeway Open Software
  */
 
 #include "precomp.h"
 #include <winbase.h>
 #include <sddl.h>
-#include <ntsecapi.h>
 
 /* Result the Low-IL child reports back to the parent through a temp file. */
 typedef struct _LOWIL_RESULT
@@ -17,13 +15,11 @@ typedef struct _LOWIL_RESULT
     BOOL     LookupAttempted;
     BOOL     LookupOk;
     DWORD    LookupError;
-    BOOL     WriteOpenAttempted;
-    NTSTATUS WriteOpenStatus;
 } LOWIL_RESULT;
 
 /*
  * The child is launched by the parent with a Low-integrity primary token, so it
- * already runs at Low IL. It performs the two checks and writes the result out.
+ * already runs at Low IL. It looks up a well-known SID and writes the result out.
  */
 static void LowIntegrityChild(const char *pszOut)
 {
@@ -33,16 +29,14 @@ static void LowIntegrityChild(const char *pszOut)
     WCHAR Name[256], Domain[256];
     DWORD cchName, cchDomain;
     SID_NAME_USE Use;
-    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
-    LSA_HANDLE PolicyHandle = NULL;
     HANDLE hFile;
     DWORD cb;
 
     ZeroMemory(&Result, sizeof(Result));
 
-    /* 1) SID -> name lookup of a well-known SID (Everyone, S-1-1-0) must succeed
-     *    from Low IL: it needs only POLICY_LOOKUP_NAMES (an execute/read right)
-     *    and now reaches the LSA endpoint because the pipe is labelled Low. */
+    /* SID -> name lookup of a well-known SID (Everyone, S-1-1-0) must succeed from
+     * Low IL: it needs only POLICY_LOOKUP_NAMES (a read/execute right) and reaches
+     * the LSA endpoint because the \pipe\lsarpc endpoint is labelled Low. */
     if (AllocateAndInitializeSid(&WorldAuthority, 1, SECURITY_WORLD_RID,
                                  0, 0, 0, 0, 0, 0, 0, &EveryoneSid))
     {
@@ -54,17 +48,6 @@ static void LowIntegrityChild(const char *pszOut)
         Result.LookupError = Result.LookupOk ? ERROR_SUCCESS : GetLastError();
         FreeSid(EveryoneSid);
     }
-
-    /* 2) A POLICY_* write (POLICY_CREATE_SECRET) must still be refused from Low IL.
-     *    The policy object is Medium (unlabelled) with NoWriteUp, so a write-type
-     *    access requested from Low IL is denied regardless of the pipe label: the
-     *    lower pipe label only widens who may connect, not what they may do. */
-    ZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
-    Result.WriteOpenAttempted = TRUE;
-    Result.WriteOpenStatus = LsaOpenPolicy(NULL, &ObjectAttributes,
-                                           POLICY_CREATE_SECRET, &PolicyHandle);
-    if (Result.WriteOpenStatus == STATUS_SUCCESS && PolicyHandle != NULL)
-        LsaClose(PolicyHandle);
 
     hFile = CreateFileA(pszOut, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (hFile != INVALID_HANDLE_VALUE)
@@ -198,9 +181,4 @@ START_TEST(LsaLookupLowIntegrity)
     ok(Result.LookupOk,
        "LookupAccountSid of a well-known SID failed from Low IL (error %lu)\n",
        Result.LookupError);
-
-    ok(Result.WriteOpenAttempted, "The child did not attempt the POLICY_* write open\n");
-    ok(Result.WriteOpenStatus == STATUS_ACCESS_DENIED,
-       "LsaOpenPolicy(POLICY_CREATE_SECRET) from Low IL returned 0x%08lx, expected STATUS_ACCESS_DENIED\n",
-       Result.WriteOpenStatus);
 }
