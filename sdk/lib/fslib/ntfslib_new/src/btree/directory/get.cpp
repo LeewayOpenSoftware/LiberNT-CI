@@ -54,10 +54,17 @@ AddKeyToBothDirInfo(_In_     PBTreeKey Key,
     if (ShortNameKey)
     {
         ShortNameData = GetFileName(ShortNameKey);
-        Info.ShortNameLength = (UCHAR)GetWStrLength(ShortNameData->NameLength);
-        RtlCopyMemory(Info.ShortName,
-                      ShortNameData->Name,
-                      GetWStrLength(ShortNameData->NameLength));
+        /* The paired name comes from an on-disk index entry: only a name that
+         * fits the fixed short-name field may be returned. A crafted volume
+         * can pair an oversized NAME_TYPE_DOS entry; dropping the alias keeps
+         * the enumeration safe without failing it. */
+        if (ShortNameData->NameLength <= RTL_NUMBER_OF(Info.ShortName))
+        {
+            Info.ShortNameLength = (UCHAR)GetWStrLength(ShortNameData->NameLength);
+            RtlCopyMemory(Info.ShortName,
+                          ShortNameData->Name,
+                          GetWStrLength(ShortNameData->NameLength));
+        }
     }
 
     Status = NtfsDirectoryStoreInfo(InformationClass,
