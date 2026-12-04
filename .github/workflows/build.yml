@@ -565,6 +565,8 @@ jobs:
         OUT=${{steps.configure.outputs.outdir}}
         mkdir -p kmtests-out
         find "$OUT/modules/rostests/kmtests" -type f \( -name '*.exe' -o -name '*.sys' -o -name '*.dll' -o -name '*.inf' \) -exec cp -v {} kmtests-out/ \;
+        # Bugcheck Phase I test pair (crash driver + controller) for the VM milestone.
+        cp -v "$OUT/modules/rostests/drivers/crashtest/crashtest.sys" "$OUT/modules/rostests/drivers/crashtest/crashctl.exe" kmtests-out/
         ls -l kmtests-out
 
     - name: Upload the kmtests binaries
@@ -735,7 +737,10 @@ jobs:
         mkdir -p apitests-out/i386
         find "$OUT/modules/rostests/apitests" -type f -name 'uacvirt_apitest.exe' -exec cp -v {} apitests-out/i386/ \;
         find "$OUT/modules/rostests/tests" -type f \( -name 'lowil.exe' -o -name 'elevadm.exe' -o -name 'uacvirt.exe' -o -name 'uacvirt_m.exe' -o -name 'uacvirt_a.exe' \) -exec cp -v {} apitests-out/i386/ \;
-        ls -l apitests-out/i386
+        # Bugcheck Phase I test pair for the i386 VM milestone.
+        mkdir -p apitests-out/i386/crashtest
+        find "$OUT/modules/rostests/drivers/crashtest" -type f \( -name 'crashtest.sys' -o -name 'crashctl.exe' \) -exec cp -v {} apitests-out/i386/crashtest/ \;
+        ls -l apitests-out/i386 apitests-out/i386/crashtest
         for f in uacvirt_apitest lowil elevadm uacvirt uacvirt_m uacvirt_a; do
           test -f "apitests-out/i386/$f.exe" || { echo "missing $f.exe"; exit 1; }
         done
@@ -1322,6 +1327,8 @@ jobs:
         Get-ChildItem -Recurse "$out/modules/rostests/kmtests" -File |
             Where-Object { $_.Extension -in '.exe', '.sys', '.dll', '.inf' } |
             ForEach-Object { Copy-Item -Verbose $_.FullName kmtests-out/ }
+        # Bugcheck Phase I test pair (crash driver + controller) for the VM milestone.
+        Copy-Item -Verbose "$out/modules/rostests/drivers/crashtest/crashtest.sys", "$out/modules/rostests/drivers/crashtest/crashctl.exe" kmtests-out/
         Get-ChildItem kmtests-out
 
     - name: Upload the kmtests binaries
