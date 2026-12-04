@@ -18,7 +18,6 @@ BEGIN
     IDS_TP_WELL_KNOWN_GROUP "İyi Bilinen Grup"
     IDS_TP_ALIAS "Başka Ad"
     IDS_TP_LABEL "Etiket"
-    IDS_TP_UNKNOWN "Unknown"
 
     /* [!] important note from the programmer: the program tries to remove
        the last ', ' after concatenating, so keep than in mind when translating.

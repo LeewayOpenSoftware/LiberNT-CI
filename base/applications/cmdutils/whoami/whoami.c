@@ -550,6 +550,7 @@ int WhoamiGroups(void)
             Use == SidTypeLabel) && !(pGroupInfo->Groups[dwIndex].Attributes & SE_GROUP_LOGON_ID))
         {
             WCHAR tmpBuffer[666];
+            WCHAR UnknownType[64];
 
             /* turn the SID into text-form first: it is the SID column, and the
              * group-name column too when the SID cannot be resolved to a name */
@@ -576,7 +577,9 @@ int WhoamiGroups(void)
                 /* the name could not be resolved (e.g. the LSA lookup is unavailable):
                  * show the group by its string SID rather than dropping it */
                 WhoamiSetTable(GroupTable, pSidStr ? pSidStr : L"", PrintingRow, 0);
-                WhoamiSetTable(GroupTable, WhoamiLoadRcString(IDS_TP_UNKNOWN), PrintingRow, 1);
+                if (LoadStringW(NULL, IDS_TP_UNKNOWN, UnknownType, _countof(UnknownType)) == 0)
+                    StringCchCopyW(UnknownType, _countof(UnknownType), L"Unknown");
+                WhoamiSetTable(GroupTable, UnknownType, PrintingRow, 1);
             }
 
             /* the SID column */
