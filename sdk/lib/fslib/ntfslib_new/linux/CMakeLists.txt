@@ -201,6 +201,13 @@ if(BUILD_TESTING)
                 "$<TARGET_FILE:ntfslib_fuse>"
                 "${PYTHON3_EXECUTABLE}"
         )
+        add_test(
+            NAME ntfslib_linux_format_reserved_records
+            COMMAND /bin/sh
+                "${CMAKE_CURRENT_LIST_DIR}/tests/format_reserved_records_smoke.sh"
+                "$<TARGET_FILE:ntfslib_fuse>"
+                "${PYTHON3_EXECUTABLE}"
+        )
     endif()
 
     add_executable(ntfslib_posix_bench
