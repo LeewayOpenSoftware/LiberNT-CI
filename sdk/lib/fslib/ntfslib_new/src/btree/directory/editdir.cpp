@@ -578,7 +578,6 @@ static NTSTATUS
 BuildIndexBufferImage(
     _Out_writes_bytes_(RecordSize) PUCHAR Image,
     _In_ ULONG RecordSize,
-    _In_ ULONG BytesPerSector,
     _In_ ULONGLONG Vcn,
     _In_ BOOLEAN Internal,
     _In_reads_bytes_(EntriesBytes)
@@ -596,13 +595,13 @@ BuildIndexBufferImage(
     ULONG EndLength;
     ULONG Total;
 
-    if (RecordSize < BytesPerSector ||
-        RecordSize % BytesPerSector != 0)
+    if (RecordSize < NTFS_USA_STRIDE ||
+        RecordSize % NTFS_USA_STRIDE != 0)
     {
         return STATUS_FILE_CORRUPT_ERROR;
     }
     UpdateSequenceCount =
-        RecordSize / BytesPerSector + 1;
+        RecordSize / NTFS_USA_STRIDE + 1;
 
     RtlZeroMemory(Image, RecordSize);
     RtlCopyMemory(Buffer->RecordHeader.TypeID,
@@ -1824,7 +1823,6 @@ Directory::PushDownRoot(
         Status = BuildIndexBufferImage(
             Image,
             RecordSize,
-            DiskVolume->BytesPerSector,
             0,
             ListInternal,
             List,
@@ -2051,7 +2049,6 @@ Directory::PushDownRoot(
         Status = BuildIndexBufferImage(
             Image,
             RecordSize,
-            DiskVolume->BytesPerSector,
             Vcn,
             ListInternal,
             List,
@@ -2605,7 +2602,6 @@ Directory::SplitAndPromote(
         Status = BuildIndexBufferImage(
             SideImage,
             RecordSize,
-            DiskVolume->BytesPerSector,
             NewVcn,
             Internal,
             Scratch + MedianOffset +
@@ -2746,7 +2742,6 @@ Directory::SplitAndPromote(
         Status = BuildIndexBufferImage(
             Deferred[DeferredCount].Image,
             RecordSize,
-            DiskVolume->BytesPerSector,
             NodeVcn,
             Internal,
             Scratch,
@@ -3086,7 +3081,7 @@ Directory::PushDownResidentRoot(
     AllocationUnit =
         IndexRecordSize <
             BytesPerCluster(DiskVolume)
-            ? DiskVolume->BytesPerSector
+            ? 512
             : BytesPerCluster(DiskVolume);
     if (AllocationUnit == 0 ||
         IndexRecordSize % AllocationUnit != 0 ||
@@ -3239,7 +3234,7 @@ Directory::AddIndexEntryInner(
     AllocationUnit =
         IndexRecordSize <
             BytesPerCluster(DiskVolume)
-            ? DiskVolume->BytesPerSector
+            ? 512
             : BytesPerCluster(DiskVolume);
     if (AllocationUnit == 0 ||
         IndexRecordSize % AllocationUnit != 0)
@@ -4555,7 +4550,7 @@ Directory::RemoveIndexEntryInner(
     AllocationUnit =
         IndexRecordSize <
             BytesPerCluster(DiskVolume)
-            ? DiskVolume->BytesPerSector
+            ? 512
             : BytesPerCluster(DiskVolume);
     if (AllocationUnit == 0 ||
         IndexRecordSize % AllocationUnit != 0)

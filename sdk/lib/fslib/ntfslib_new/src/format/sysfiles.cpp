@@ -123,6 +123,32 @@ FormatFlushRecord(_In_ PFormatContext Ctx,
     if (!NT_SUCCESS(Status))
         return Status;
 
+    if (Ctx->MftShadow)
+    {
+        ULONGLONG RecordOffset = (ULONGLONG)RecordNumber * Ctx->MftRecordSize;
+        ULONG SectorOffset;
+
+        if (RecordOffset + Ctx->MftRecordSize > Ctx->MftDataSize)
+            return STATUS_INVALID_PARAMETER;
+
+        SectorOffset = (ULONG)RecordOffset & ~(Ctx->BytesPerSector - 1);
+        RtlCopyMemory(Ctx->MftShadow + RecordOffset,
+                      Ctx->RecordBuffer,
+                      Ctx->MftRecordSize);
+
+        Status = FormatWriteAt(Ctx,
+                               Ctx->MftLcn * Ctx->ClusterSize + SectorOffset,
+                               Ctx->BytesPerSector,
+                               Ctx->MftShadow + SectorOffset);
+        if (!NT_SUCCESS(Status) || RecordNumber >= 4)
+            return Status;
+
+        return FormatWriteAt(Ctx,
+                             Ctx->MftMirrLcn * Ctx->ClusterSize + SectorOffset,
+                             Ctx->BytesPerSector,
+                             Ctx->MftShadow + SectorOffset);
+    }
+
     Offset = Ctx->MftLcn * Ctx->ClusterSize +
              (ULONGLONG)RecordNumber * Ctx->MftRecordSize;
 
