@@ -333,11 +333,7 @@ TestDesktopGrant(VOID)
     EndChild(dwChild);
 }
 
-/* SECL_REQUEST carries DWORD_PTR handles, so like the appinfo broker a 32-bit (WOW64) caller
- * desyncs the 64-bit service's request unmarshal and faults with RPC_X_INVALID_BOUND (1734)
- * before the logon. A deliberately wrong password fails at logon AFTER the unmarshal, so this
- * exercises the wire with no child created. Not skipped; live cross-bitness gate when the i386
- * apitest runs on an amd64 image. */
+/* Cross-bitness (WOW64) wire gate: a wrong password reaches LogonUser (ERROR_LOGON_FAILURE) only if SECL_REQUEST's DWORD_PTR handles round-tripped intact; live when the i386 apitest runs on an amd64 image. */
 static
 VOID
 TestWow64Wire(VOID)
@@ -375,9 +371,10 @@ TestWow64Wire(VOID)
     RpcEndExcept;
     RpcBindingFree(&hBinding);
 
-    ok(dwError != RPC_X_INVALID_BOUND,
-       "seclogon request faulted with RPC_X_INVALID_BOUND (1734): a SECL_REQUEST field has a different wire size across bitness\n");
-    trace("seclogon WOW64 wire check: SeclCreateProcessWithLogonW returned %lu (bad password, expected a logon failure)\n", dwError);
+    /* Exact outcome, not just != 1734: only reaching LogonUser proves the request round-tripped intact */
+    ok(dwError == ERROR_LOGON_FAILURE,
+       "seclogon wrong-password request: expected ERROR_LOGON_FAILURE (1326), got %lu; a cross-bitness "
+       "unmarshal desync shows here as 1734/1783/other, not 1326\n", dwError);
     if (dwError == ERROR_SUCCESS && Response.dwProcessId != 0)
         EndChild(Response.dwProcessId);
 }
