@@ -151,8 +151,7 @@ Directory::CreateNode(
 
     NodeBuffer = (PIndexBuffer)(IndexAllocationData + AllocationOffset);
     Status = NtfsApplyFixup(&NodeBuffer->RecordHeader,
-                            IndexRecordSize,
-                            DiskVolume->BytesPerSector);
+                            IndexRecordSize);
     if (!NT_SUCCESS(Status) ||
         RtlCompareMemory(NodeBuffer->RecordHeader.TypeID, "INDX", 4) != 4 ||
         NodeBuffer->VCN != *VCN ||

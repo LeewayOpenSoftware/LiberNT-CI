@@ -243,14 +243,12 @@ LogFileService::InitializeLFS()
     RestartPage1Valid =
         NT_SUCCESS(NtfsApplyFixup(
             reinterpret_cast<PNTFSRecordHeader>(RestartPage1),
-            SystemPageSize,
-            DiskVolume->BytesPerSector)) &&
+            SystemPageSize)) &&
         IsValidRestartPage(RestartPage1, SystemPageSize);
     RestartPage2Valid =
         NT_SUCCESS(NtfsApplyFixup(
             reinterpret_cast<PNTFSRecordHeader>(RestartPage2),
-            SystemPageSize,
-            DiskVolume->BytesPerSector)) &&
+            SystemPageSize)) &&
         IsValidRestartPage(RestartPage2, SystemPageSize);
     if (!RestartPage1Valid && !RestartPage2Valid)
     {

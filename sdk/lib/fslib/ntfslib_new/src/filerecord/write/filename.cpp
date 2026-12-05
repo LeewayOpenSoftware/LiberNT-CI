@@ -455,8 +455,7 @@ SearchAllocation:
                 IndexBufferData);
         Status = NtfsApplyFixup(
             &NodeBuffer->RecordHeader,
-            IndexRecordSize,
-            DiskVolume->BytesPerSector);
+            IndexRecordSize);
         if (!NT_SUCCESS(Status) ||
             RtlCompareMemory(
                 NodeBuffer->RecordHeader.TypeID,
@@ -506,8 +505,7 @@ SearchAllocation:
 
         Status = NtfsCommitFixup(
             &NodeBuffer->RecordHeader,
-            IndexRecordSize,
-            DiskVolume->BytesPerSector);
+            IndexRecordSize);
         if (!NT_SUCCESS(Status))
             goto Done;
 

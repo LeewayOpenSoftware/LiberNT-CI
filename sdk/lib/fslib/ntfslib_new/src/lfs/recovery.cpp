@@ -326,8 +326,7 @@ LogRecovery::ReadLogPage(_In_ ULONGLONG Offset,
         return FALSE;
 
     return NT_SUCCESS(NtfsApplyFixup(reinterpret_cast<PNTFSRecordHeader>(Page),
-                                     PageSize,
-                                     DiskVolume->BytesPerSector));
+                                     PageSize));
 }
 
 NTSTATUS
@@ -1195,8 +1194,7 @@ LogRecovery::LoadStructure(_In_ const LogAction& Action,
 
     *Valid = RtlCompareMemory(Block, Signature, 4) == 4 &&
              NT_SUCCESS(NtfsApplyFixup(reinterpret_cast<PNTFSRecordHeader>(Block),
-                                       Size,
-                                       DiskVolume->BytesPerSector));
+                                       Size));
     return STATUS_SUCCESS;
 }
 
@@ -1209,8 +1207,7 @@ LogRecovery::StoreStructure(_In_ const LogAction& Action,
 
     reinterpret_cast<PNTFSRecordHeader>(Block)->LogFileSequenceNumber = Lsn;
     Status = NtfsCommitFixup(reinterpret_cast<PNTFSRecordHeader>(Block),
-                             Size,
-                             DiskVolume->BytesPerSector);
+                             Size);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1931,8 +1928,7 @@ LogRecovery::SetVolumeDirty(_In_ BOOLEAN Dirty,
         if (NT_SUCCESS(Status) &&
             (RtlCompareMemory(Block, "FILE", 4) != 4 ||
              !NT_SUCCESS(NtfsApplyFixup(reinterpret_cast<PNTFSRecordHeader>(Block),
-                                        FileRecordSize,
-                                        DiskVolume->BytesPerSector))))
+                                        FileRecordSize))))
         {
             Status = STATUS_FILE_CORRUPT_ERROR;
         }
@@ -1972,8 +1968,7 @@ LogRecovery::SetVolumeDirty(_In_ BOOLEAN Dirty,
         if (NT_SUCCESS(Status))
         {
             Status = NtfsCommitFixup(reinterpret_cast<PNTFSRecordHeader>(Block),
-                                     FileRecordSize,
-                                     DiskVolume->BytesPerSector);
+                                     FileRecordSize);
         }
         if (NT_SUCCESS(Status))
             Status = StoreBlock(Action, Action.ClusterBlockOffset * LogBlockSize, FileRecordSize);
