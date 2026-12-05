@@ -412,7 +412,7 @@ FormatWriteRootIndexBlock(_In_ PFormatContext Ctx)
     ULONG BlockSize = Ctx->IndexRecordSize;
     ULONG AllocatedBytes = (ULONG)(Ctx->RootIndexClusters * Ctx->ClusterSize);
     PIndexBuffer Index = (PIndexBuffer)Block;
-    USHORT UsaCount = (USHORT)(BlockSize / Ctx->BytesPerSector + 1);
+    USHORT UsaCount = (USHORT)(BlockSize / NTFS_USA_STRIDE + 1);
     ULONG EntriesOffset;
     ULONG Offset;
     ULONG Number;
@@ -484,7 +484,7 @@ FormatWriteRootIndexBlock(_In_ PFormatContext Ctx)
 
     Index->IndexHeader.TotalIndexSize = Offset - INDEX_BUFFER_HEADER_SIZE;
 
-    FormatCommitFixupBuffer(Ctx, Block, BlockSize);
+    FormatCommitFixupBuffer(Block);
 
     return FormatWriteCluster(Ctx, Ctx->RootIndexLcn, AllocatedBytes, Block);
 }

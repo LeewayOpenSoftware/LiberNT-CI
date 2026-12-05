@@ -93,6 +93,9 @@ enum FileRecordNumbers
 #define FILE_PERM_ENCRYPTED  0x4000
 #define FILE_PERM_RECALL_ON_OPEN 0x00040000
 
+/* Update-sequence stride is 512 on every geometry, 4Kn included: A4-SERVER2025-ONDISK-REFERENCE.md section 1 [STABLE], NTFS-RUST-SPEC.md R-FMT-1. */
+#define NTFS_USA_STRIDE 512
+
 typedef struct
 {
     UCHAR  TypeID[4];              // Offset 0x00, Size 4 ('FILE' or 'INDX')

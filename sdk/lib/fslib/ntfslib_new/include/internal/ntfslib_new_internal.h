@@ -221,13 +221,11 @@ void NtfsDestroyBTreeNode(_In_opt_ PBTreeNode Node);
 
 NTSTATUS
 NtfsApplyFixup(_Inout_ PNTFSRecordHeader Header,
-               _In_ ULONG RecordSize,
-               _In_ ULONG BytesPerSector);
+               _In_ ULONG RecordSize);
 
 NTSTATUS
 NtfsCommitFixup(_Inout_ PNTFSRecordHeader Header,
-                _In_ ULONG RecordSize,
-                _In_ ULONG BytesPerSector);
+                _In_ ULONG RecordSize);
 
 BOOLEAN
 NtfsIsDirectoryIndexEntryValid(_In_ PIndexEntry Entry,

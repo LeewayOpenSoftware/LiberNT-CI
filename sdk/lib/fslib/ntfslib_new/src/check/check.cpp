@@ -605,7 +605,7 @@ VolumeCheck::CheckRecord(_In_ ULONGLONG Number, _Inout_ PUCHAR Record)
     ULONG Faults = RecordFaults;
 
     if (RtlCompareMemory(Header->Header.TypeID, "FILE", 4) != 4 ||
-        !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector)))
+        !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize)))
     {
         /* A FILE record whose fixup fails still names its base: the header
          * lies in the first sector, below the bytes the fixup covers. So does
@@ -741,7 +741,7 @@ VolumeCheck::CheckRecordsBeyondMft()
         Live = NT_SUCCESS(V->MFT->GetFileRecordDiskOffset(Number, &DiskOffset)) &&
                NT_SUCCESS(V->ReadVolume(DiskOffset, RecordSize, Record)) &&
                RtlCompareMemory(Header->Header.TypeID, "FILE", 4) == 4 &&
-               NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector)) &&
+               NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize)) &&
                (Header->Flags & FR_IN_USE) != 0 &&
                (Header->Header.UpdateSequenceOffset < FIELD_OFFSET(FileRecordHeader, MFTRecordNumber) + sizeof(UINT32) ||
                 Header->MFTRecordNumber == (UINT32)Number);
@@ -1022,11 +1022,11 @@ VolumeCheck::RepairRecordsPass()
             Freed = NT_SUCCESS(V->MFT->GetFileRecordDiskOffset(Number, &DiskOffset)) &&
                     NT_SUCCESS(V->ReadVolume(DiskOffset, RecordSize, Record)) &&
                     RtlCompareMemory(Header->Header.TypeID, "FILE", 4) == 4 &&
-                    NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector));
+                    NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize));
             if (Freed)
             {
                 Header->Flags &= ~FR_IN_USE;
-                Freed = NT_SUCCESS(NtfsCommitFixup(&Header->Header, RecordSize, V->BytesPerSector)) &&
+                Freed = NT_SUCCESS(NtfsCommitFixup(&Header->Header, RecordSize)) &&
                         NT_SUCCESS(V->WriteVolume(DiskOffset, RecordSize, Record));
             }
         }
@@ -1116,7 +1116,7 @@ VolumeCheck::RelinkOrphans()
         if (!NT_SUCCESS(V->MFT->GetFileRecordDiskOffset(Number, &DiskOffset)) ||
             !NT_SUCCESS(V->ReadVolume(DiskOffset, RecordSize, Record)) ||
             RtlCompareMemory(Header->Header.TypeID, "FILE", 4) != 4 ||
-            !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector)) ||
+            !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize)) ||
             Header->ActualSize > RecordSize)
         {
             continue;
@@ -1512,7 +1512,7 @@ VolumeCheck::RebuildAttributeLists(_In_reads_(Count) const ULONGLONG* Bases, _In
             {
                 if (Bases[Base] != Owner)
                     continue;
-                if (!IsFile || !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector)))
+                if (!IsFile || !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize)))
                 {
                     Usable[Base] = FALSE;
                 }
@@ -1936,7 +1936,7 @@ VolumeCheck::RecordHasName(_In_ ULONGLONG Ordinal, _In_ const FileNameEx* Key, _
         !NT_SUCCESS(V->MFT->GetFileRecordDiskOffset(Ordinal, &DiskOffset)) ||
         !NT_SUCCESS(V->ReadVolume(DiskOffset, RecordSize, Record)) ||
         RtlCompareMemory(Header->Header.TypeID, "FILE", 4) != 4 ||
-        !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector)) ||
+        !NT_SUCCESS(NtfsApplyFixup(&Header->Header, RecordSize)) ||
         Header->ActualSize > RecordSize)
     {
         delete[] Record;
@@ -2726,7 +2726,7 @@ VolumeCheck::CheckDirectory(_In_ ULONGLONG Directory)
                 continue;
             Walk.InUse++;
             if (RtlCompareMemory(Buffer->RecordHeader.TypeID, "INDX", 4) != 4 ||
-                !NT_SUCCESS(NtfsApplyFixup(&Buffer->RecordHeader, Walk.BlockSize, V->BytesPerSector)) ||
+                !NT_SUCCESS(NtfsApplyFixup(&Buffer->RecordHeader, Walk.BlockSize)) ||
                 Buffer->VCN != Vcn)
             {
                 Walk.Problems++;
@@ -2877,8 +2877,7 @@ VolumeCheck::CheckDirectory(_In_ ULONGLONG Directory)
 
             RtlCopyMemory(Scratch, Buffer, Walk.BlockSize);
             Written = NT_SUCCESS(NtfsCommitFixup(reinterpret_cast<PNTFSRecordHeader>(Scratch),
-                                                 Walk.BlockSize,
-                                                 V->BytesPerSector)) &&
+                                                 Walk.BlockSize)) &&
                       NT_SUCCESS(WriteStreamRange(Runs, (ULONGLONG)Block * Walk.BlockSize, Walk.BlockSize, Scratch));
             SettlePendingCuts(Written);
             if (Written && (Fixed || Trimmed))
@@ -2934,7 +2933,7 @@ VolumeCheck::Run(_In_ BOOLEAN Repair)
     ClusterSize = Information.BytesPerCluster;
     RecordSize = Information.BytesPerFileRecordSegment;
     ClusterCount = V->ClustersInVolume;
-    if (!ClusterSize || !RecordSize || RecordSize % V->BytesPerSector)
+    if (!ClusterSize || !RecordSize || RecordSize % NTFS_USA_STRIDE)
         return STATUS_FILE_CORRUPT_ERROR;
     RecordCount = Information.MftValidDataLength / RecordSize;
     if (RecordCount <= CHECK_FIRST_USER_RECORD || RecordCount > MAXULONG)

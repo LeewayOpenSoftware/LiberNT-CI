@@ -715,8 +715,7 @@ WriteIndexNode(
     Status = NtfsCommitFixup(
         reinterpret_cast<PNTFSRecordHeader>(
             Image),
-        RecordSize,
-        DiskVolume->BytesPerSector);
+        RecordSize);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1837,8 +1836,7 @@ Directory::PushDownRoot(
         Status = NtfsCommitFixup(
             reinterpret_cast<PNTFSRecordHeader>(
                 Image),
-            RecordSize,
-            DiskVolume->BytesPerSector);
+            RecordSize);
         if (!NT_SUCCESS(Status))
             goto Done;
 
@@ -2281,7 +2279,6 @@ BuildPromotedEntry(
 
 static NTSTATUS
 ReadIndexNode(
-    _In_ PVolume DiskVolume,
     _In_ PFileRecord DirectoryFile,
     _In_ PCWSTR IndexName,
     _In_ ULONG RecordSize,
@@ -2369,8 +2366,7 @@ ReadIndexNode(
         reinterpret_cast<PIndexBuffer>(Image);
     Status = NtfsApplyFixup(
         &NodeBuffer->RecordHeader,
-        RecordSize,
-        DiskVolume->BytesPerSector);
+        RecordSize);
     if (!NT_SUCCESS(Status))
         return Status;
     if (RtlCompareMemory(
@@ -2786,9 +2782,7 @@ Directory::SplitAndPromote(
         {
             PIndexNodeHeader ParentHeader;
 
-            Status = ReadIndexNode(
-                DiskVolume,
-                DirectoryFile,
+            Status = ReadIndexNode(DirectoryFile,
                 IndexName,
                 RecordSize,
                 AllocationUnit,
@@ -3404,9 +3398,7 @@ Directory::AddIndexEntryInner(
         VisitedVcns[VisitedCount++] =
             ChildVcn;
 
-        Status = ReadIndexNode(
-            DiskVolume,
-            DirectoryFile,
+        Status = ReadIndexNode(DirectoryFile,
             IndexName,
             IndexRecordSize,
             AllocationUnit,
@@ -3676,6 +3668,8 @@ ReleaseEndOnlyChain(
     _In_ ULONGLONG AllocationUnit,
     _In_ ULONGLONG ChainVcn)
 {
+    UNREFERENCED_PARAMETER(DiskVolume);
+
     PUCHAR Image;
     ULONG Depth = 0;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -3697,9 +3691,7 @@ ReleaseEndOnlyChain(
             Status = STATUS_FILE_CORRUPT_ERROR;
             break;
         }
-        Status = ReadIndexNode(
-            DiskVolume,
-            DirectoryFile,
+        Status = ReadIndexNode(DirectoryFile,
             IndexName,
             RecordSize,
             AllocationUnit,
@@ -3791,9 +3783,7 @@ RemoveMaxFromSubtree(
             UCHAR[RecordSize];
     if (!Image)
         return STATUS_INSUFFICIENT_RESOURCES;
-    Status = ReadIndexNode(
-        DiskVolume,
-        DirectoryFile,
+    Status = ReadIndexNode(DirectoryFile,
         IndexName,
         RecordSize,
         AllocationUnit,
@@ -4165,9 +4155,7 @@ Directory::ReleaseEmptyIndexNode(
         }
         Path[PathCount++] = ChildVcn;
 
-        Status = ReadIndexNode(
-            DiskVolume,
-            DirectoryFile,
+        Status = ReadIndexNode(DirectoryFile,
             IndexName,
             IndexRecordSize,
             AllocationUnit,
@@ -4285,9 +4273,7 @@ Directory::ReleaseEmptyIndexNode(
         }
         else
         {
-            Status = ReadIndexNode(
-                DiskVolume,
-                DirectoryFile,
+            Status = ReadIndexNode(DirectoryFile,
                 IndexName,
                 IndexRecordSize,
                 AllocationUnit,
@@ -4634,9 +4620,7 @@ Directory::RemoveIndexEntryInner(
         }
         VisitedVcns[VisitedCount++] = ChildVcn;
 
-        Status = ReadIndexNode(
-            DiskVolume,
-            DirectoryFile,
+        Status = ReadIndexNode(DirectoryFile,
             IndexName,
             IndexRecordSize,
             AllocationUnit,

@@ -273,10 +273,7 @@ FormatBuildFileNameIndexEntry(
 
 /* Stamps the update sequence array over any FILE/INDX record. */
 void
-FormatCommitFixupBuffer(
-    _In_ PFormatContext Ctx,
-    _Inout_ PUCHAR Buffer,
-    _In_ ULONG Size);
+FormatCommitFixupBuffer(_Inout_ PUCHAR Buffer);
 
 /* tables.cpp */
 void

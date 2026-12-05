@@ -8,6 +8,8 @@
 /* INCLUDES ******************************************************************/
 
 #include <ntoskrnl.h>
+#include <reactos/buildno.h>
+#include <internal/crashscr.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -21,19 +23,38 @@ ULONG KiCrashScreenMode = CRASH_SCREEN_MODE_NORMAL;
 ULONG KiCrashScreenStyle = CRASH_SCREEN_STYLE_OROSI;
 ULONG KiCrashScreenLang = CRASH_SCREEN_LANG_EN;
 
+KI_CRASH_TIER KiCrashTierCeiling = KiCrashTierG1;
+BOOLEAN KiCrashTierForced = FALSE;
+ULONG64 KiCrashBootNonce;
+ULONG KiCrashLbiBuild;
+
 static BOOLEAN KiCrashScreenConfigResolved = FALSE;
+
+static const struct
+{
+    PCSTR Name;
+    KI_CRASH_TIER Tier;
+} KiCrashTierNames[] =
+{
+    { "G1", KiCrashTierG1 },
+    { "G1REDUCED", KiCrashTierG1Reduced },
+    { "G2", KiCrashTierG2 },
+    { "G3", KiCrashTierG3 },
+    { "SERIAL", KiCrashTierSerialOnly },
+};
 
 /* FUNCTIONS *****************************************************************/
 
 static
 BOOLEAN
-KiGetCrashScreenLoadOption(
-    _Out_ PULONG Mode)
+KiFindCrashLoadOption(
+    _In_z_ PCSTR Prefix,
+    _Out_ PCSTR *Value,
+    _Out_ PSIZE_T ValueLength)
 {
-    static const CHAR Prefix[] = "CRASHSCREEN=";
-    const SIZE_T PrefixLength = sizeof(Prefix) - sizeof(ANSI_NULL);
-    PCSTR Current, Value;
-    SIZE_T OptionLength, ValueLength;
+    const SIZE_T PrefixLength = strlen(Prefix);
+    PCSTR Current;
+    SIZE_T OptionLength;
 
     if (!KeLoaderBlock || !KeLoaderBlock->LoadOptions)
         return FALSE;
@@ -47,32 +68,102 @@ KiGetCrashScreenLoadOption(
         if (OptionLength > PrefixLength &&
             _strnicmp(Current, Prefix, PrefixLength) == 0)
         {
-            Value = Current + PrefixLength;
-            ValueLength = OptionLength - PrefixLength;
-
-            if (ValueLength == 6 && _strnicmp(Value, "NORMAL", 6) == 0)
-            {
-                *Mode = CRASH_SCREEN_MODE_NORMAL;
-                return TRUE;
-            }
-            if (ValueLength == 9 && _strnicmp(Value, "DEVELOPER", 9) == 0)
-            {
-                *Mode = CRASH_SCREEN_MODE_DEVELOPER;
-                return TRUE;
-            }
-            if (ValueLength == 4 && _strnicmp(Value, "TEXT", 4) == 0)
-            {
-                *Mode = CRASH_SCREEN_MODE_TEXT;
-                return TRUE;
-            }
-
-            return FALSE;
+            *Value = Current + PrefixLength;
+            *ValueLength = OptionLength - PrefixLength;
+            return TRUE;
         }
 
         Current += OptionLength;
     }
 
     return FALSE;
+}
+
+static
+BOOLEAN
+KiGetCrashScreenLoadOption(
+    _Out_ PULONG Mode)
+{
+    PCSTR Value;
+    SIZE_T ValueLength;
+
+    if (!KiFindCrashLoadOption("CRASHSCREEN=", &Value, &ValueLength))
+        return FALSE;
+
+    if (ValueLength == 6 && _strnicmp(Value, "NORMAL", 6) == 0)
+    {
+        *Mode = CRASH_SCREEN_MODE_NORMAL;
+        return TRUE;
+    }
+    if (ValueLength == 9 && _strnicmp(Value, "DEVELOPER", 9) == 0)
+    {
+        *Mode = CRASH_SCREEN_MODE_DEVELOPER;
+        return TRUE;
+    }
+    if (ValueLength == 4 && _strnicmp(Value, "TEXT", 4) == 0)
+    {
+        *Mode = CRASH_SCREEN_MODE_TEXT;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static
+VOID
+KiResolveCrashTierCeiling(VOID)
+{
+    PCSTR Value;
+    SIZE_T ValueLength;
+    ULONG Index;
+
+    KiCrashTierCeiling = KiCrashTierG1;
+    KiCrashTierForced = FALSE;
+
+    if (!KiFindCrashLoadOption("CRASHTIER=", &Value, &ValueLength))
+        return;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(KiCrashTierNames); Index++)
+    {
+        if (ValueLength == strlen(KiCrashTierNames[Index].Name) &&
+            _strnicmp(Value, KiCrashTierNames[Index].Name, ValueLength) == 0)
+        {
+            KiCrashTierCeiling = KiCrashTierNames[Index].Tier;
+            KiCrashTierForced = TRUE;
+            return;
+        }
+    }
+
+    DbgPrint("CRASHTIER: ignored '%.*s'\n", (int)min(ValueLength, 32), Value);
+}
+
+static
+ULONG
+KiParseLbiBuild(
+    _In_z_ PCSTR Lbi)
+{
+    ULONG Value = 0;
+
+    while (*Lbi >= '0' && *Lbi <= '9' && Value < 100000)
+        Value = Value * 10 + (ULONG)(*Lbi++ - '0');
+
+    return (*Lbi == ANSI_NULL || *Lbi == '.') ? Value : 0;
+}
+
+PCSTR
+NTAPI
+KiCrashTierName(
+    _In_ KI_CRASH_TIER Tier)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(KiCrashTierNames); Index++)
+    {
+        if (KiCrashTierNames[Index].Tier == Tier)
+            return KiCrashTierNames[Index].Name;
+    }
+
+    return "?";
 }
 
 VOID
@@ -105,6 +196,8 @@ KeResolveCrashScreenConfig(VOID)
     if (KiGetCrashScreenLoadOption(&OptionMode))
         Mode = OptionMode;
 
+    KiResolveCrashTierCeiling();
+
     if (Style == CRASH_SCREEN_STYLE_AUTO)
     {
         ProductType = SharedUserData->NtProductType;
@@ -123,6 +216,10 @@ KeResolveCrashScreenConfig(VOID)
     KiCrashScreenMode = Mode;
     KiCrashScreenStyle = Style;
     KiCrashScreenLang = Lang;
+
+    KiCrashLbiBuild = KiParseLbiBuild(LIBERNT_LBI_BUILD_STR);
+    KiCrashBootNonce = (ULONG64)KeQueryPerformanceCounter(NULL).QuadPart ^
+                       ((ULONG64)KeQueryInterruptTime() << 17);
 
     KiCrashScreenConfigResolved = TRUE;
 }

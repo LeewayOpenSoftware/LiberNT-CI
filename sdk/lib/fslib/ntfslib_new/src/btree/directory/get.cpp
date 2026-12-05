@@ -387,8 +387,7 @@ Directory::LoadDirectNode(_In_ ULONG Depth,
                 (PIndexBuffer)EnumerationBuffer;
             Status = NtfsApplyFixup(
                 &NodeBuffer->RecordHeader,
-                IndexRecordSize,
-                DiskVolume->BytesPerSector);
+                IndexRecordSize);
             if (!NT_SUCCESS(Status) ||
                 RtlCompareMemory(
                     NodeBuffer->RecordHeader.TypeID,

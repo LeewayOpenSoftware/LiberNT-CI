@@ -163,7 +163,7 @@ ShapeVerifier::ReadRecord(_In_ ULONGLONG Number, _Out_ PUCHAR Buffer)
         return Status;
     if (RtlCompareMemory(Header->Header.TypeID, "FILE", 4) != 4)
         return STATUS_NOT_FOUND;
-    Status = NtfsApplyFixup(&Header->Header, RecordSize, V->BytesPerSector);
+    Status = NtfsApplyFixup(&Header->Header, RecordSize);
     if (!NT_SUCCESS(Status))
         return Status;
     if (!(Header->Flags & FR_IN_USE))
@@ -949,7 +949,7 @@ ShapeVerifier::VerifyIndex(_In_ ULONGLONG Base, _In_ PCWSTR IndexName, _In_ ULON
         Status = ReadStream(Runs, RunCount, Number * BlockSize, BlockSize, Block);
         if (!NT_SUCCESS(Status) ||
             RtlCompareMemory(Buffer->RecordHeader.TypeID, "INDX", 4) != 4 ||
-            !NT_SUCCESS(NtfsApplyFixup(&Buffer->RecordHeader, BlockSize, V->BytesPerSector)) ||
+            !NT_SUCCESS(NtfsApplyFixup(&Buffer->RecordHeader, BlockSize)) ||
             Buffer->VCN != Vcn)
         {
             Status = Fail(NtfsShapeIndexBlockInvalid, RootRecord, Vcn);
