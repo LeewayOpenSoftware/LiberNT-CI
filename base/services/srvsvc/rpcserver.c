@@ -215,6 +215,44 @@ NetrFileClose(
 }
 
 
+/*
+ * Session enumeration is an administrative operation: the caller must be
+ * (through an enabled group, so a UAC-filtered token does not qualify) a member
+ * of Administrators, Server Operators, Print Operators or Power Users.
+ */
+static
+BOOL
+SrvsvcCallerCanManageSessions(VOID)
+{
+    static const DWORD Aliases[] = {DOMAIN_ALIAS_RID_ADMINS, DOMAIN_ALIAS_RID_SYSTEM_OPS,
+                                    DOMAIN_ALIAS_RID_PRINT_OPS, DOMAIN_ALIAS_RID_POWER_USERS};
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    BOOL Allowed = FALSE;
+    ULONG i;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+
+    for (i = 0; i < ARRAYSIZE(Aliases) && !Allowed; i++)
+    {
+        PSID Sid = NULL;
+
+        if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, Aliases[i],
+                                     0, 0, 0, 0, 0, 0, &Sid))
+        {
+            BOOL IsMember = FALSE;
+
+            if (CheckTokenMembership(NULL, Sid, &IsMember) && IsMember)
+                Allowed = TRUE;
+            FreeSid(Sid);
+        }
+    }
+
+    RpcRevertToSelf();
+    return Allowed;
+}
+
+
 /* Function 12 */
 NET_API_STATUS
 __stdcall
@@ -227,6 +265,9 @@ NetrSessionEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
+    if (!SrvsvcCallerCanManageSessions())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
