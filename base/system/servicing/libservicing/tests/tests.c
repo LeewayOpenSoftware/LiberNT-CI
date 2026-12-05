@@ -70,7 +70,7 @@ static void NewImage(WCHAR *root, const WCHAR *name)
 
 static void InstallTrust(const LN_TARGET *t)
 {
-    WCHAR *dst = LnTargetPath(t, L"trust\\Leeway-LiberNT-Update-DEV.cer");
+    WCHAR *dst = LnTargetPath(t, L"trust\\Leeway-Orosi-Update-DEV.cer");
 
     LnCopyFileFlush(g_cer, dst);
     free(dst);
@@ -78,7 +78,7 @@ static void InstallTrust(const LN_TARGET *t)
 
 static void InstallApplierStub(const LN_TARGET *t)
 {
-    WCHAR *dst = LnTargetFile(t, L"Windows\\System32\\LiberNTUpdatePending.exe");
+    WCHAR *dst = LnTargetFile(t, L"Windows\\System32\\OrosiUpdatePending.exe");
 
     WriteText(dst, "boot applier stub");
     free(dst);
@@ -166,7 +166,7 @@ static void TestPaths(void)
 
     /* user components: DLL and EXE */
     CHECK(LnTargetPathAllowed(L"Windows\\System32\\a.dll") && LnTargetPathAllowed(L"Program Files\\App\\app.exe"));
-    CHECK(!LnTargetPathAllowed(L"Windows\\System32\\readme.txt") && !LnTargetPathAllowed(L"Windows\\System32\\a.dat"));
+    CHECK(LnTargetPathAllowed(L"Windows\\System32\\readme.txt") && LnTargetPathAllowed(L"Windows\\System32\\drivers\\etc\\hosts"));  /* any signed file */
     /* kernel, HAL, boot path, critical processes */
     CHECK(!LnTargetPathAllowed(L"Windows\\System32\\ntoskrnl.exe"));
     CHECK(!LnTargetPathAllowed(L"windows\\system32\\NTDLL.DLL"));
@@ -176,7 +176,22 @@ static void TestPaths(void)
     CHECK(!LnTargetPathAllowed(L"Windows\\System32\\wininit.exe") && !LnTargetPathAllowed(L"Windows\\System32\\winlogon.exe"));
     CHECK(!LnTargetPathAllowed(L"Windows\\System32\\services.exe") && !LnTargetPathAllowed(L"Windows\\System32\\lsass.exe"));
     CHECK(!LnTargetPathAllowed(L"Windows\\System32\\ci.dll"));
-    CHECK(!LnTargetPathAllowed(L"LiberNT\\Servicing\\journal\\x.dll"));
+    CHECK(!LnTargetPathAllowed(L"Orosi\\Servicing\\journal\\x.dll"));
+    /* any signed file under the system roots (S1-PACKAGE-EXE-DESIGN.md section 1): the whole Windows tree */
+    CHECK(LnTargetPathAllowed(L"Windows\\explorer.exe") && LnTargetPathAllowed(L"windows\\EXPLORER.EXE"));
+    CHECK(LnTargetPathAllowed(L"Windows\\ImmersiveControlPanel\\SystemSettings.exe"));
+    CHECK(LnTargetPathAllowed(L"Windows\\ImmersiveControlPanel\\settings.pri") && LnTargetPathAllowed(L"Windows\\Fonts\\tahoma.ttf"));
+    CHECK(LnTargetPathAllowed(L"Windows\\regedit.exe") && LnTargetPathAllowed(L"Windows\\inf\\usbstor.inf"));
+    CHECK(LnTargetPathAllowed(L"Program Files (x86)\\App\\x.ocx") && LnTargetPathAllowed(L"Windows\\System32\\en-US\\a.dll.mui"));
+    CHECK(!LnTargetPathAllowed(L"Windows\\Explorer.exe ") && !LnTargetPathAllowed(L"Windows\\..\\Windows\\explorer.exe"));
+    CHECK(!LnTargetItemAllowed(L"Windows\\explorer.exe", 3));                                /* Start only for a .sys */
+    CHECK(!LnTargetPathAllowed(L"Windows\\ImmersiveControlPanel\\smss.exe"));               /* denied names hold */
+    CHECK(!LnTargetPathAllowed(L"Windows\\System32\\config\\SOFTWARE") && !LnTargetPathAllowed(L"Windows\\ServiceProfiles\\LocalService\\NTUSER.DAT"));
+    CHECK(!LnTargetPathAllowed(L"Windows\\System32\\config\\systemprofile\\x.dll"));
+    CHECK(!LnTargetPathAllowed(L"Windows\\Temp\\ntuser.dat.LOG1") && !LnTargetPathAllowed(L"Windows\\x\\UsrClass.dat"));
+    CHECK(!LnTargetPathAllowed(L"Windows\\x\\a.regtrans-ms") && !LnTargetPathAllowed(L"Windows\\x\\a.blf"));
+    CHECK(!LnTargetPathAllowed(L"Windows\\System32\\boot\\x.dll") && !LnTargetPathAllowed(L"Windows\\System32\\OrosiUpdatePending.exe"));
+    CHECK(!LnTargetPathAllowed(L"Windows\\rosload.exe") && !LnTargetPathAllowed(L"ProgramData\\x.dll") && !LnTargetPathAllowed(L"Windows"));
     CHECK(!LnTargetPathAllowed(L"Users\\x\\a.dll"));
     /* drivers: only System32\drivers and only Start >= 2 */
     CHECK(!LnTargetPathAllowed(L"Windows\\System32\\drivers\\lnfix.sys"));                       /* no declared Start */
@@ -185,16 +200,238 @@ static void TestPaths(void)
     CHECK(!LnTargetItemAllowed(L"Windows\\System32\\drivers\\lnfix.sys", 0));                   /* boot-start */
     CHECK(!LnTargetItemAllowed(L"Windows\\System32\\drivers\\lnfix.sys", 1));                   /* system-start */
     CHECK(!LnTargetItemAllowed(L"Windows\\System32\\lnfix.sys", 3));                            /* not under drivers\ */
+    /* boot class: the kernel, HAL, ntdll and early drivers are admitted only by the boot-class check */
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\ntoskrnl.exe", -1));
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\ntkrnlmp.exe", -1));
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\hal.dll", -1));
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\halmacpi.dll", -1));
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\bootvid.dll", -1));
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\kdcom.dll", -1));                       /* no loader fallback (N3) */
+    /* group 3 (S1-GROUP3-DESIGN.md): ntdll, win32k and the critical processes; ci.dll stays out (phase 0) */
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\ntdll.dll", -1));
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\win32k.sys", -1));
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\smss.exe", -1) && LnTargetBootItemAllowed(L"Windows\\System32\\lsass.exe", -1));
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\ci.dll", -1));
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\win32k.sys", 1));                     /* not a service driver */
+    CHECK(LnTargetBootGroup(L"Windows\\System32\\ntdll.dll") == 3 && LnTargetBootGroup(L"Windows\\System32\\ci.dll") == 0);
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\drivers\\ntfs.sys", 0));                   /* group 2 */
+    CHECK(LnTargetBootItemAllowed(L"Windows\\System32\\drivers\\usbstor.sys", 1));
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\drivers\\usbstor.sys", -1));               /* Start required */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\drivers\\usbstor.sys", 5));
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\usbstor.sys", 0));                          /* not under drivers */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\drivers\\usbstor.dll", -1));               /* not a .sys */
+    CHECK(LnTargetBootGroup(L"Windows\\System32\\drivers\\usbstor.sys") == 2);
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\hal.dll", 0));                          /* Start only for a .sys */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\config\\SYSTEM", -1));                  /* hives never */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\freeldr.sys", -1));                     /* loader never */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\notepad.exe", -1));                     /* user component: not boot class */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\LiberNTUpdatePending.exe", -1));        /* the updater itself */
+    CHECK(!LnTargetBootItemAllowed(L"Windows\\System32\\OrosiUpdatePending.exe", -1));        /* the updater itself, Orosi name */
+    CHECK(LnTargetBootGroup(L"Windows\\System32\\hal.dll") == 1);
+    CHECK(LnTargetBootGroup(L"Windows\\System32\\drivers\\ntfs.sys") == 2);
+    CHECK(LnTargetBootGroup(L"Windows\\System32\\ntdll.dll") == 3);
+    CHECK(LnTargetBootGroup(L"Windows\\System32\\notepad.exe") == 0);
+    CHECK(!LnTargetItemAllowed(L"Windows\\System32\\ntdll.dll", -1));                           /* the user route still refuses it */
+    {
+        /* PE identity read from the first bytes of a file (N4 kernel half) */
+        BYTE pe[512];
+        DWORD size = 0, sum = 0, ts = 0, v;
+
+        memset(pe, 0, sizeof(pe));
+        pe[0] = 'M';
+        pe[1] = 'Z';
+        v = 0x80;
+        memcpy(pe + 0x3C, &v, 4);
+        pe[0x80] = 'P';
+        pe[0x81] = 'E';
+        v = 0x4A5B6C7D;
+        memcpy(pe + 0x80 + 8, &v, 4);                       /* TimeDateStamp */
+        v = 0x00345000;
+        memcpy(pe + 0x80 + 24 + 56, &v, 4);                 /* SizeOfImage */
+        v = 0x00351234;
+        memcpy(pe + 0x80 + 24 + 64, &v, 4);                 /* CheckSum */
+        CHECK(LnPeIdentity(pe, sizeof(pe), &size, &sum, &ts));
+        CHECK(size == 0x00345000 && sum == 0x00351234 && ts == 0x4A5B6C7D);
+        pe[0] = 'X';
+        CHECK(!LnPeIdentity(pe, sizeof(pe), &size, &sum, &ts));                 /* not MZ */
+        pe[0] = 'M';
+        pe[0x80] = 'N';
+        CHECK(!LnPeIdentity(pe, sizeof(pe), &size, &sum, &ts));                 /* not PE */
+        CHECK(!LnPeIdentity(pe, 16, &size, &sum, &ts));                         /* too short */
+    }
+    /* which kernel set is running (B2 review M1): the load options name *.old files on a fallback boot */
+    CHECK(LnOptionsUseOldTrio(L"/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old /FASTDETECT"));
+    CHECK(LnOptionsUseOldTrio(L"/FASTDETECT /kernel=ntoskrnl.OLD"));
+    CHECK(LnOptionsUseOldTrio(L"/HAL=hal.old"));
+    CHECK(!LnOptionsUseOldTrio(L"/KERNEL=ntkrnlmp.exe /FASTDETECT /KDWATCHDOG=0"));
+    CHECK(!LnOptionsUseOldTrio(L""));
+    CHECK(!LnOptionsUseOldTrio(L"/DEBUG /DEBUGPORT=COM1 /SOMEKERNEL=x.old"));       /* only the trio keys count */
+    {
+        /* freeldr.ini fallback check (review N2) against the dx2400 layout */
+        static const char ok[] =
+            "[FREELOADER]\r\nDefaultOS=ReactOS\r\nTimeOut=5\r\n[Operating Systems]\r\nReactOS=\"LiberNT\"\r\n"
+            "LiberNT_Fallback=\"LiberNT (old kernel)\"\r\n[ReactOS]\r\nBootType=Windows2003\r\n"
+            "SystemPath=partition(2)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.exe /FASTDETECT\r\n"
+            "[LiberNT_Fallback]\r\nBootType=Windows2003\r\nSystemPath=partition(2)\\Windows\r\n"
+            "Options=/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old /FASTDETECT\r\n";
+        static const char nofb[] =
+            "[FREELOADER]\r\nDefaultOS=ReactOS\r\n[Operating Systems]\r\nReactOS=\"LiberNT\"\r\n"
+            "[ReactOS]\r\nOptions=/KERNEL=ntkrnlmp.exe\r\n";
+        static const char halacpi[] =
+            "[FREELOADER]\r\nDefaultOS=A\r\n[Operating Systems]\r\nA=\"x\"\r\nB=\"y\"\r\n"
+            "[A]\r\nOptions=/KERNEL=ntkrnlmp.exe /HAL=halmacpi.dll\r\n"
+            "[B]\r\nOptions=/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old\r\n";
+        const WCHAR *good[3] = { L"Windows\\System32\\ntkrnlmp.exe", L"Windows\\System32\\hal.dll",
+                                 L"Windows\\System32\\bootvid.dll" };
+        const WCHAR *wrongKernel[3] = { L"Windows\\System32\\ntoskrnl.exe", L"Windows\\System32\\hal.dll",
+                                        L"Windows\\System32\\bootvid.dll" };
+        const WCHAR *halmac[3] = { L"Windows\\System32\\ntkrnlmp.exe", L"Windows\\System32\\halmacpi.dll",
+                                   L"Windows\\System32\\bootvid.dll" };
+        char why[160];
+
+        static const char detecthal[] =
+            "[FREELOADER]\r\nDefaultOS=A\r\n[Operating Systems]\r\nA=\"x\"\r\nB=\"y\"\r\n"
+            "[A]\r\nSystemPath=partition(2)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.exe /DETECTHAL\r\n"
+            "[B]\r\nSystemPath=partition(2)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old\r\n";
+        static const char fbdetecthal[] =
+            "[FREELOADER]\r\nDefaultOS=A\r\n[Operating Systems]\r\nA=\"x\"\r\nB=\"y\"\r\n"
+            "[A]\r\nSystemPath=partition(2)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.exe\r\n"
+            "[B]\r\nSystemPath=partition(2)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old /DETECTHAL\r\n";
+        static const char otherpath[] =
+            "[FREELOADER]\r\nDefaultOS=A\r\n[Operating Systems]\r\nA=\"x\"\r\nB=\"y\"\r\n"
+            "[A]\r\nSystemPath=partition(2)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.exe\r\n"
+            "[B]\r\nSystemPath=partition(3)\\Windows\r\nOptions=/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old\r\n";
+        /* the dx2400's real freeldr.ini (inventory 2026-11-09): no Hal= key, comment lines, a debug entry */
+        static const char dx2400[] =
+            "[FREELOADER]\r\nDefaultOS=ReactOS\r\nTimeOut=10\r\n[Display]\r\nTitleText=LiberNT\r\nMinimalUI=Yes\r\n"
+            "[Operating Systems]\r\nReactOS=\"LiberNT\"\r\nReactOS_Debug=\"LiberNT debug (log a archivo)\"\r\n"
+            "; ROSCONFIG_PROFILE_OS_ENTRIES\r\nLiberNT_Fallback=\"LiberNT (old kernel - recovery)\"\r\n"
+            "[ReactOS]\r\nBootType=Windows2003\r\nSystemPath=partition(2)\\Windows\r\nBootLogo=LiberNT\r\n"
+            "Options=/KERNEL=ntkrnlmp.exe /FASTDETECT /KDWATCHDOG=0\r\n"
+            "[ReactOS_Debug]\r\nBootType=Windows2003\r\nSystemPath=partition(2)\\Windows\r\n"
+            "Options=/KERNEL=ntkrnlmp.exe /FASTDETECT /KDWATCHDOG=0 /DEBUG /DEBUGPORT=FILE\r\n"
+            "; ROSCONFIG_PROFILE_BOOT_ENTRIES\r\n[LiberNT_Fallback]\r\nBootType=Windows2003\r\n"
+            "SystemPath=partition(2)\\Windows\r\n"
+            "Options=/KERNEL=ntkrnlmp.old /HAL=hal.old /BOOTVID=bootvid.old /FASTDETECT /KDWATCHDOG=0\r\n";
+        CHECK(LnFreeldrFallbackMatches(dx2400, sizeof(dx2400) - 1, good, 3, why, sizeof(why)));       /* implicit hal.dll */
+        CHECK(!LnFreeldrFallbackMatches(dx2400, sizeof(dx2400) - 1, wrongKernel, 3, why, sizeof(why))); /* ntoskrnl is not loaded */
+        CHECK(LnFreeldrFallbackMatches(ok, sizeof(ok) - 1, good, 3, why, sizeof(why)));
+        CHECK(!LnFreeldrFallbackMatches(detecthal, sizeof(detecthal) - 1, good, 3, why, sizeof(why)));    /* /DETECTHAL */
+        CHECK(!LnFreeldrFallbackMatches(fbdetecthal, sizeof(fbdetecthal) - 1, good, 3, why, sizeof(why)));
+        CHECK(!LnFreeldrFallbackMatches(otherpath, sizeof(otherpath) - 1, good, 3, why, sizeof(why)));    /* SystemPath */
+        CHECK(!LnFreeldrFallbackMatches(ok, sizeof(ok) - 1, wrongKernel, 3, why, sizeof(why)));   /* default boots ntkrnlmp */
+        CHECK(!LnFreeldrFallbackMatches(nofb, sizeof(nofb) - 1, good, 3, why, sizeof(why)));      /* no fallback entry */
+        CHECK(!LnFreeldrFallbackMatches(halacpi, sizeof(halacpi) - 1, good, 3, why, sizeof(why))); /* HAL differs */
+        CHECK(!LnFreeldrFallbackMatches(halacpi, sizeof(halacpi) - 1, halmac, 3, why, sizeof(why))); /* fallback names hal.old */
+        CHECK(!LnFreeldrFallbackMatches(ok, sizeof(ok) - 1, good, 2, why, sizeof(why)));          /* not the whole trio */
+        {
+            /* a driver swap keeps the trio: only the fallback entry and its .old names are needed */
+            char old[3][80];
+
+            CHECK(LnFreeldrFallbackPresent(dx2400, sizeof(dx2400) - 1, old, why, sizeof(why)));
+            CHECK(!_stricmp(old[0], "ntkrnlmp.old") && !_stricmp(old[1], "hal.old") && !_stricmp(old[2], "bootvid.old"));
+            CHECK(!LnFreeldrFallbackPresent(halacpi, sizeof(halacpi) - 1, old, why, sizeof(why)));  /* default loads halmacpi, fallback names hal.old */
+            CHECK(!LnFreeldrFallbackPresent(nofb, sizeof(nofb) - 1, old, why, sizeof(why)));
+            CHECK(!LnFreeldrFallbackPresent(detecthal, sizeof(detecthal) - 1, old, why, sizeof(why)));
+            CHECK(!LnFreeldrFallbackPresent(otherpath, sizeof(otherpath) - 1, old, why, sizeof(why)));
+        }
+    }
     CHECK(!LnTargetItemAllowed(L"Windows\\System32\\a.dll", 3));                                /* Start only for a .sys */
     CHECK(!LnTargetItemAllowed(L"Windows\\System32\\drivers\\win32k.sys", 3));
+}
+
+/* The optional trust field (TIL-SERVICING-PROPOSAL.md section 1) */
+static void TestManifestTrust(void)
+{
+    LN_MANIFEST m;
+    static const char head[] = "{\"schemaVersion\":1,\"packageId\":\"p.id\",\"releaseVersion\":\"1.0\",\"type\":\"system-component\","
+        "\"targetFamily\":\"Orosi\",\"architecture\":\"amd64\","
+        "\"certificateSha256\":\"829459d8db6adc0a4fe7500e0572149e1d469b6a3707cf48e374b7660d754a34\",\"payloads\":[";
+    static const char item[] = "{\"path\":\"a.bin\",\"target\":\"%s\","
+        "\"sha256\":\"197c7c60ef8a8470a38d1a9212bdfde9cfe6fd4be910825fe6ac7880ac765d16\"%s}";
+    static const char sys32[] = "Windows\\\\System32\\\\msconfig.exe";
+    char text[2048], one[1024];
+
+#define MKT(target, trust) do { sprintf(one, item, target, trust); strcpy(text, head); strcat(text, one); strcat(text, "]}"); } while (0)
+    Section("manifest trust");
+
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));
+    CHECK(!strcmp(m.items[0].trust.component, "msconfig") && m.items[0].trust.roles == LN_TRUST_ROLE_AUTO_ELEVATE &&
+          m.items[0].trust.argumentRule == LN_TRUST_ARGS_NONE && !m.items[0].trust.arguments);
+    LnManifestFree(&m);
+
+    MKT(sys32, "");
+    CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));
+    CHECK(m.items[0].trust.component[0] == 0 && m.items[0].trust.roles == 0);
+    LnManifestFree(&m);
+
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"listed\",\"values\":[\"/a\",\"/b c\"]}}");
+    CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));
+    CHECK(m.items[0].trust.arguments && !wcscmp(m.items[0].trust.arguments, L"/a") &&
+          !wcscmp(m.items[0].trust.arguments + 3, L"/b c") && m.items[0].trust.arguments[7] == 0);
+    LnManifestFree(&m);
+
+    /* "any" needs the audit reference */
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"any\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"any\"},\"audit\":\"uac/til-audit/msconfig.md\"}");
+    CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));
+    CHECK(m.items[0].trust.audit && !wcscmp(m.items[0].trust.audit, L"uac/til-audit/msconfig.md"));
+    LnManifestFree(&m);
+
+    /* comAutoApprove needs well-formed class ids */
+    MKT("Windows\\\\System32\\\\srv.dll", ",\"trust\":{\"component\":\"srv\",\"roles\":[\"comAutoApprove\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT("Windows\\\\System32\\\\srv.dll", ",\"trust\":{\"component\":\"srv\",\"roles\":[\"comAutoApprove\"],\"arguments\":{\"rule\":\"none\"},\"clsid\":[\"{not-a-clsid}\"]}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT("Windows\\\\System32\\\\srv.dll", ",\"trust\":{\"component\":\"srv\",\"roles\":[\"comAutoApprove\"],\"arguments\":{\"rule\":\"none\"},\"clsid\":[\"{3E5FC7F9-9A51-4367-9063-A120244FBEC7}\"]}");
+    CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));
+    CHECK(m.items[0].trust.clsids && !wcscmp(m.items[0].trust.clsids, L"{3E5FC7F9-9A51-4367-9063-A120244FBEC7}"));
+    LnManifestFree(&m);
+
+    /* Where each role may point */
+    MKT("Windows\\\\System32\\\\sub\\\\x.exe", ",\"trust\":{\"component\":\"x\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT("Program Files\\\\App\\\\x.exe", ",\"trust\":{\"component\":\"x\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT("Program Files\\\\App\\\\x.exe", ",\"trust\":{\"component\":\"x\",\"roles\":[\"uiAccess\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));
+    LnManifestFree(&m);
+    MKT("Windows\\\\System32\\\\x.dll", ",\"trust\":{\"component\":\"x\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+
+    /* Malformed: unknown role, no roles, unknown rule, bad component id, trust on a delete item */
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[\"admin\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT(sys32, ",\"trust\":{\"component\":\"msconfig\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"some\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    MKT(sys32, ",\"trust\":{\"component\":\"ms config\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+    strcpy(text, head);
+    strcat(text, "{\"action\":\"delete\",\"target\":\"Windows\\\\System32\\\\old.exe\",\"trust\":{\"component\":\"old\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}}]}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+
+    /* One entry per component */
+    strcpy(text, head);
+    sprintf(one, item, sys32, ",\"trust\":{\"component\":\"c\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    strcat(text, one);
+    strcat(text, ",");
+    sprintf(one, item, "Windows\\\\System32\\\\other.exe", ",\"trust\":{\"component\":\"C\",\"roles\":[\"autoElevate\"],\"arguments\":{\"rule\":\"none\"}}");
+    strcat(text, one);
+    strcat(text, "]}");
+    CHECK_ERR(LN_E_MANIFEST_INVALID, LnManifestParse(text, strlen(text), &m));
+#undef MKT
 }
 
 static void TestManifest(void)
 {
     LN_MANIFEST m;
     static const char head[] = "{\"schemaVersion\":1,\"packageId\":\"p.id\",\"releaseVersion\":\"1.0\",\"type\":\"driver\","
-        "\"targetFamily\":\"LiberNT\",\"architecture\":\"amd64\","
-        "\"certificateSha256\":\"829459d8db6adc0a4fe7500e0572149e1d469b6a3707cf48e374b7660d754a34\",\"payloads\":[";
+        "\"targetFamily\":\"Orosi\",\"architecture\":\"amd64\","
+        "\"certificateSha256\":\"36c2df8ffba094d94f7cb21501a49c1f8c174113ec903b6c8e9ac1069b27bea2\",\"payloads\":[";
     static const char sha[] = "197c7c60ef8a8470a38d1a9212bdfde9cfe6fd4be910825fe6ac7880ac765d16";
     char text[1400];
 
@@ -240,7 +477,10 @@ static void TestManifest(void)
         MK("{\"path\":\"a.bin\",\"target\":\"Windows\\\\System32\\\\winlogon.exe\",\"sha256\":\"197c7c60ef8a8470a38d1a9212bdfde9cfe6fd4be910825fe6ac7880ac765d16\"}");
         CHECK_ERR(LN_E_FORBIDDEN_TARGET, LnManifestParse(text, strlen(text), &m));
         MK("{\"path\":\"a.bin\",\"target\":\"Windows\\\\System32\\\\a.txt\",\"sha256\":\"197c7c60ef8a8470a38d1a9212bdfde9cfe6fd4be910825fe6ac7880ac765d16\"}");
-        CHECK_ERR(LN_E_FORBIDDEN_TARGET, LnManifestParse(text, strlen(text), &m));
+        CHECK_ERR(0, LnManifestParse(text, strlen(text), &m));                 /* any signed file under the roots */
+        LnManifestFree(&m);
+        MK("{\"path\":\"a.bin\",\"target\":\"Windows\\\\System32\\\\config\\\\SAM\",\"sha256\":\"197c7c60ef8a8470a38d1a9212bdfde9cfe6fd4be910825fe6ac7880ac765d16\"}");
+        CHECK_ERR(LN_E_FORBIDDEN_TARGET, LnManifestParse(text, strlen(text), &m));   /* a hive never */
         /* a package id becomes a directory name in the store: no device names */
         {
             char bad[1400];
@@ -931,7 +1171,7 @@ static void TestSecurityAcl(void)
         WCHAR parent[MAX_PATH];
 
         wcscpy(parent, root);
-        wcscat(parent, L"\\LiberNT");
+        wcscat(parent, L"\\Orosi");
         wcscpy(sddl, L"D:P(A;OICI;FA;;;WD)");
         SetDaclSddl(parent, sddl, TRUE);
         CHECK_ERR(LN_E_INSECURE_TARGET, LnTargetOpen(&t2, LnTargetImage, root, FALSE));
@@ -1367,28 +1607,28 @@ TestBootExecuteListed(void)
     Section("BootExecute walk: bytes limit, tokens, case, paths (review F1/F2)");
     memset(buf, 0, sizeof(buf));
     wcscpy(buf, L"autocheck autochk *");
-    wcscpy(buf + wcslen(buf) + 1, L"LiberNTUpdatePending");
+    wcscpy(buf + wcslen(buf) + 1, L"OrosiUpdatePending");
     CHECK(LnBootExecuteListed(buf, (wcslen(buf) + 1 + 20) * sizeof(WCHAR)));      /* plain MULTI_SZ */
     CHECK(LnBootExecuteListed(buf, sizeof(buf)));                                  /* zeroed tail hides a missing double NUL */
 
     memset(buf, 0, sizeof(buf));
-    wcscpy(buf, L"autocheck autochk * LiberNTUpdatePending");                      /* REG_SZ: the applier is not the first token of the entry */
+    wcscpy(buf, L"autocheck autochk * OrosiUpdatePending");                      /* REG_SZ: the applier is not the first token of the entry */
     CHECK(!LnBootExecuteListed(buf, (wcslen(buf) + 1) * sizeof(WCHAR)));
-    wcscpy(buf, L"LiberNTUpdatePending /log");                                     /* entry with arguments: first token matches */
+    wcscpy(buf, L"OrosiUpdatePending /log");                                     /* entry with arguments: first token matches */
     CHECK(LnBootExecuteListed(buf, sizeof(buf)));
 
     memset(buf, 0, sizeof(buf));
-    wcscpy(buf, L"liberntupdatepending");                                          /* case-insensitive */
+    wcscpy(buf, L"orosiupdatepending");                                           /* case-insensitive */
     CHECK(LnBootExecuteListed(buf, sizeof(buf)));
-    wcscpy(buf, L"C:\\Windows\\System32\\LiberNTUpdatePending.exe");               /* path and .exe stripped */
+    wcscpy(buf, L"C:\\Windows\\System32\\OrosiUpdatePending.exe");               /* path and .exe stripped */
     CHECK(LnBootExecuteListed(buf, sizeof(buf)));
 
     memset(buf, 0, sizeof(buf));
     wcscpy(buf, L"autocheck autochk *");
     CHECK(!LnBootExecuteListed(buf, sizeof(buf)));                                 /* absent */
-    wcscpy(buf, L"C:\\Windows\\LiberNTUpdatePending.exe.bak");                     /* not the exe: .bak survives the strip */
+    wcscpy(buf, L"C:\\Windows\\OrosiUpdatePending.exe.bak");                     /* not the exe: .bak survives the strip */
     CHECK(!LnBootExecuteListed(buf, sizeof(buf)));
-    wcscpy(buf, L"x\\NotLiberNTUpdatePending");                                    /* not a token */
+    wcscpy(buf, L"x\\NotOrosiUpdatePending");                                    /* not a token */
     CHECK(!LnBootExecuteListed(buf, sizeof(buf)));
     buf[0] = 0;
     CHECK(!LnBootExecuteListed(buf, sizeof(buf)));                                 /* empty list */
@@ -1711,6 +1951,103 @@ static void TestFetch(void)
     CHECK_ERR(ERROR_INVALID_DATA, LnFetchFile(L"http://127.0.0.1/x\xE9y", dest));
 }
 
+static void TestPackageExe(void)
+{
+    LN_TARGET t;
+    WCHAR *p, *g, *target, *t2, *t3;
+    char tx[65], *man;
+    size_t ml;
+    BOOL reboot;
+    LN_MANIFEST m;
+
+    Section("package .exe (LNPK): intake, apply, confirm, uninstall by id; damaged containers; applicability");
+    SetEnvironmentVariableW(L"LNUPDATE_SYSTEM_DIRS", L"");                 /* inline applies in this block */
+    CHECK(OpenImage(&t, L"kb"));
+    InstallTrust(&t);
+    target = LnTargetFile(&t, L"Windows\\System32\\lnfixture.dll");
+    WriteText(target, "original");
+
+    p = Fx(L"kb-good.exe");
+    CHECK_ERR(0, LnPackageExeInspect(p, &man, &ml));
+    CHECK(man && ml > 0 && strstr(man, "\"ln.fixture\""));
+    free(man);
+    CHECK_ERR(0, LnServicingAddPackageExe(&t, p, tx));
+    CHECK(tx[0]);
+    CHECK_ERR(0, LnStoreLoadManifest(&t, "ln.fixture", "1.0", &m));                  /* imported like a directory package */
+    LnManifestFree(&m);
+    CHECK_ERR(0, LnServicingAddPackageExe(&t, p, tx));                               /* idempotent */
+    CHECK(FileIs(target, "original"));                                                /* intake touches nothing */
+    free(p);
+    CHECK_ERR(0, LnServicingApplyPackage(&t, "ln.fixture", "1.0", &reboot, tx));
+    CHECK(FileIs(target, "version one"));
+    CHECK_ERR(0, LnServicingConfirmHealth(&t, "ln.fixture", "1.0"));
+    CHECK_ERR(0, LnServicingRemovePackage(&t, "ln.fixture", "1.0"));                /* uninstall by id */
+    CHECK(FileIs(target, "original"));
+
+    /* a damaged container never reaches the store or the target */
+    p = Fx(L"kb-truncated.exe");
+    CHECK_ERR(LN_E_PACKAGE_INVALID, LnServicingAddPackageExe(&t, p, tx));
+    free(p);
+    p = Fx(L"kb-toc-tamper.exe");
+    CHECK_ERR(LN_E_PACKAGE_INVALID, LnServicingAddPackageExe(&t, p, tx));
+    free(p);
+    p = Fx(L"kb-payload-tamper.exe");
+    CHECK_ERR(LN_E_PACKAGE_INVALID, LnServicingAddPackageExe(&t, p, tx));
+    free(p);
+    p = Fx(L"kb-badmagic.exe");
+    CHECK_ERR(LN_E_PACKAGE_INVALID, LnServicingAddPackageExe(&t, p, tx));
+    free(p);
+    CHECK_ERR(LN_E_PACKAGE_INVALID, LnServicingAddPackageExe(&t, g_cer, tx));        /* not a container at all */
+    CHECK_ERR(LN_E_NOT_FOUND, LnStoreLoadManifest(&t, "ln.fixture", "1.0", &m));
+    CHECK(FileIs(target, "original"));
+    free(target);
+
+    /* requires: the named package must be installed, staged is not enough */
+    CHECK(OpenImage(&t, L"kbapp"));
+    InstallTrust(&t);
+    target = LnTargetFile(&t, L"Windows\\System32\\lnfixture.dll");
+    t2 = LnTargetFile(&t, L"Windows\\System32\\lnkbreq.dll");
+    WriteText(target, "original");
+    WriteText(t2, "original");
+    p = Fx(L"kb-requires.exe");
+    g = Fx(L"good1");
+    CHECK_ERR(LN_E_NOT_APPLICABLE, LnServicingAddPackageExe(&t, p, tx));
+    CHECK_ERR(0, LnServicingAddPackage(&t, g, tx));
+    CHECK_ERR(LN_E_NOT_APPLICABLE, LnServicingAddPackageExe(&t, p, tx));
+    CHECK_ERR(0, LnServicingApplyPackage(&t, "ln.fixture", "1.0", &reboot, tx));
+    CHECK_ERR(0, LnServicingAddPackageExe(&t, p, tx));
+    CHECK_ERR(0, LnServicingApplyPackage(&t, "ln.kbreq", "1.0", &reboot, tx));
+    CHECK(FileIs(t2, "needs the fixture"));
+    free(p);
+    free(g);
+    free(target);
+    free(t2);
+
+    /* supersedes: an installed newer package refuses the old one until it is removed */
+    CHECK(OpenImage(&t, L"kbsup"));
+    InstallTrust(&t);
+    target = LnTargetFile(&t, L"Windows\\System32\\lnfixture.dll");
+    t3 = LnTargetFile(&t, L"Windows\\System32\\lnkbsup.dll");
+    WriteText(target, "original");
+    WriteText(t3, "original");
+    p = Fx(L"kb-supersedes.exe");
+    g = Fx(L"good1");
+    CHECK_ERR(0, LnServicingAddPackageExe(&t, p, tx));
+    CHECK_ERR(0, LnServicingAddPackage(&t, g, tx));                                   /* staged only: not yet superseded */
+    CHECK_ERR(0, LnServicingRemovePackage(&t, "ln.fixture", "1.0"));
+    CHECK_ERR(0, LnServicingApplyPackage(&t, "ln.kbsup", "2.0", &reboot, tx));
+    CHECK_ERR(LN_E_SUPERSEDED, LnServicingAddPackage(&t, g, tx));
+    CHECK_ERR(0, LnServicingRemovePackage(&t, "ln.kbsup", "2.0"));
+    CHECK_ERR(0, LnServicingAddPackage(&t, g, tx));
+    free(p);
+    free(g);
+    free(target);
+    free(t3);
+
+    CHECK(LnVersionCompare("1.10", "1.9") > 0 && LnVersionCompare("1.0", "1.0.1") < 0);
+    CHECK(LnVersionCompare("2", "2.0") < 0 && LnVersionCompare("1.0", "1.0") == 0 && LnVersionCompare("1.0b", "1.0a") > 0);
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     WCHAR tmp[MAX_PATH];
@@ -1749,6 +2086,7 @@ int wmain(int argc, WCHAR **argv)
     TestJson();
     TestPaths();
     TestManifest();
+    TestManifestTrust();
     TestTransactionId();
     TestJournal();
     TestTarget();
@@ -1771,6 +2109,7 @@ int wmain(int argc, WCHAR **argv)
     TestAttemptOwnership();
     TestSystemDefer();
     TestFetch();
+    TestPackageExe();
 
     printf("\n%d checks, %d failed\n", g_checks, g_failed);
     LnRemoveTree(g_work);

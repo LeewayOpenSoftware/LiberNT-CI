@@ -517,8 +517,8 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
     } else if (err == ERROR_BAD_NETPATH) {
       TRACE("connection failed, error=%x\n", err);
       return RPC_S_SERVER_UNAVAILABLE;
-    } else if (err == ERROR_ACCESS_DENIED) {
-      /* the endpoint's security refuses this client: waiting cannot change that */
+    } else if (err == ERROR_ACCESS_DENIED || err == ERROR_BAD_IMPERSONATION_LEVEL) {
+      /* the endpoint's security (or an identification-level thread token) refuses this client */
       WARN("connection refused, error=%lx\n", err);
       return RPC_S_ACCESS_DENIED;
 #endif
@@ -597,6 +597,23 @@ static RPC_STATUS rpcrt4_ncalrpc_check_server(RpcConnection *Connection, HANDLE 
   return ok ? RPC_S_OK : RPC_S_ACCESS_DENIED;
 }
 
+#ifdef __REACTOS__
+WINBASEAPI BOOL WINAPI GetNamedPipeServerProcessId(HANDLE, PULONG);
+
+/* Checked on every new pipe before any PDU goes out: a pooled or reconnected connection may be another instance */
+static RPC_STATUS rpcrt4_ncalrpc_check_server_pid(RpcConnection *Connection, HANDLE pipe)
+{
+  ULONG pid = 0;
+
+  if (!Connection->expected_server_pid)
+    return RPC_S_OK;
+  if (GetNamedPipeServerProcessId(pipe, &pid) && pid == Connection->expected_server_pid)
+    return RPC_S_OK;
+  WARN("the pipe's server is process %lu, not the expected %lu\n", pid, Connection->expected_server_pid);
+  return RPC_S_ACCESS_DENIED;
+}
+#endif
+
 static RPC_STATUS rpcrt4_ncalrpc_open(RpcConnection* Connection)
 {
   RpcConnection_np *npc = (RpcConnection_np *) Connection;
@@ -613,6 +630,10 @@ static RPC_STATUS rpcrt4_ncalrpc_open(RpcConnection* Connection)
 
   if (r == RPC_S_OK)
   {
+#ifdef __REACTOS__
+    r = rpcrt4_ncalrpc_check_server_pid(Connection, npc->pipe);
+    if (r == RPC_S_OK)
+#endif
     r = rpcrt4_ncalrpc_check_server(Connection, npc->pipe);
     if (r != RPC_S_OK)
     {

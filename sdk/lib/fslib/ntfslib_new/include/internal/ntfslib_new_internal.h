@@ -623,6 +623,27 @@ NtfsBarrierCancelContext(_In_opt_ void* Context,
 BOOLEAN
 NtfsWriteBarrierEnabledContext(_In_opt_ void* Context);
 
+#ifdef NTFS_J36_HOOK
+/* J36 device-write fault injection (TEST ONLY). Arm the next WriteDisk that
+ * covers Offset to fail once; read the fail-on-Nth config. */
+void
+NtfsJ36ArmFailBlockContext(_In_opt_ void* Context, _In_ ULONGLONG Offset);
+void
+NtfsJ36ReadConfigContext(_In_opt_ void* Context, _Out_ long* RecordN, _Out_ long* BitmapN);
+#endif
+#ifdef NTFS_J31C_HOOK
+/* J31c deterministic repro hook (TEST ONLY; compiled only when NTFS_J31C_HOOK
+ * is defined, which no product build does). Reads the halt record number and
+ * the emulate-base flag from HKLM\System\CurrentControlSet\Control\FileSystem,
+ * and performs an immediate hardware reset that discards the write-back cache. */
+void
+NtfsJ31cReadControlContext(_In_opt_ void* Context,
+                           _Out_ long* HaltRecord,
+                           _Out_ long* EmulateBase);
+void
+NtfsJ31cResetNowContext(_In_opt_ void* Context);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
@@ -1044,6 +1065,15 @@ public:
     /* TRUE when the barrier is selected instead of the synchronous CommitRange. */
     BOOLEAN WriteBarrierEnabled();
 
+#ifdef NTFS_J36_HOOK
+    void J36ArmFailBlock(_In_ ULONGLONG Offset);
+    void J36ReadConfig(_Out_ long* RecordN, _Out_ long* BitmapN);
+#endif
+#ifdef NTFS_J31C_HOOK
+    VOID J31cReadControl(_Out_ long* HaltRecord, _Out_ long* EmulateBase);
+    VOID J31cResetNow();
+#endif
+
     /* Pointer-after-pointee ordering for metadata that names bytes written in
      * the same operation: a directory record after the INDX block its root or
      * bitmap names, a parent node after the children it names, a record after
@@ -1058,6 +1088,10 @@ public:
      * probe per block. Nothing is ever ordered silently. */
     NTSTATUS OrderAfter(_In_ ULONGLONG PointerOffset, _In_ ULONG PointerLength,
                         _In_ ULONGLONG PointeeOffset, _In_ ULONG PointeeLength);
+
+    /* Makes one file record durable: CommitRange of its block, or a full
+     * flush when its disk offset cannot be resolved. */
+    NTSTATUS CommitRecord(_In_ class FileRecord* Record);
 
     NTSTATUS
     Initialize(_In_ PUCHAR BootSectorData,
@@ -1483,6 +1517,11 @@ private:
 
     NTSTATUS
     LoadAttributeList();
+
+    /* Before clusters this record just dropped are released: makes the
+     * record(s) that no longer name them durable (see filedata.cpp). */
+    NTSTATUS
+    CommitBeforeRelease();
 
     PAttribute
     FindAttributeInRecord(_In_ AttributeType Type,
@@ -2149,6 +2188,12 @@ public:
                                _In_ ULONGLONG ByteOffset,
                                _Out_ PULONGLONG DiskOffset,
                                _Out_ PULONG Length);
+#ifdef NTFS_J31C_HOOK
+    NTSTATUS
+    J31cCommitMftBitmapByte(_In_ PFileRecord MftFile,
+                            _In_ PAttribute BitmapAttribute,
+                            _In_ ULONGLONG ByteOffset);
+#endif
 
     /* Resolve the on-disk offset of a Length-byte range at ByteOffset within a
      * file's non-resident attribute, for the write-ordering barrier. Lives on

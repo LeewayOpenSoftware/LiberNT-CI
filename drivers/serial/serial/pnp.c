@@ -523,25 +523,118 @@ SerialPnp(
 
 			break;
 		}
+		case IRP_MN_STOP_DEVICE: /* 0x4 */
+		{
+			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_STOP_DEVICE\n");
+
+			DeviceExtension = DeviceObject->DeviceExtension;
+
+			SerialReleaseHardware(DeviceExtension);
+			DeviceExtension->PnpState = dsStopped;
+
+			return ForwardIrpAndForget(DeviceObject, Irp);
+		}
+		case IRP_MN_QUERY_STOP_DEVICE: /* 0x5 */
+		{
+			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_QUERY_STOP_DEVICE\n");
+
+			DeviceExtension = DeviceObject->DeviceExtension;
+
+			if (DeviceExtension->IsOpened)
+			{
+				Status = STATUS_UNSUCCESSFUL;
+				break;
+			}
+
+			DeviceExtension->OldPnpState = DeviceExtension->PnpState;
+			DeviceExtension->PnpState = dsStopPending;
+			Status = STATUS_SUCCESS;
+
+			return ForwardIrpAndForget(DeviceObject, Irp);
+		}
+		case IRP_MN_CANCEL_STOP_DEVICE: /* 0x6 */
+		{
+			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_CANCEL_STOP_DEVICE\n");
+
+			DeviceExtension = DeviceObject->DeviceExtension;
+			DeviceExtension->PnpState = DeviceExtension->OldPnpState;
+			Status = STATUS_SUCCESS;
+
+			return ForwardIrpAndForget(DeviceObject, Irp);
+		}
 		case IRP_MN_QUERY_DEVICE_RELATIONS: /* (optional) 0x7 */
 		{
 			switch (Stack->Parameters.QueryDeviceRelations.Type)
 			{
 				case BusRelations:
 				{
+					PDEVICE_RELATIONS DeviceRelations;
+
 					TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_QUERY_DEVICE_RELATIONS / BusRelations\n");
-					return ForwardIrpAndForget(DeviceObject, Irp);
+
+					DeviceRelations = ExAllocatePoolWithTag(PagedPool,
+															FIELD_OFFSET(DEVICE_RELATIONS, Objects),
+															SERIAL_TAG);
+
+					if (!DeviceRelations)
+					{
+						Status = STATUS_INSUFFICIENT_RESOURCES;
+						break;
+					}
+
+					DeviceRelations->Count = 0;
+					Information = (ULONG_PTR)DeviceRelations;
+					Status = STATUS_SUCCESS;
+					break;
 				}
 				case RemovalRelations:
 				{
+					PDEVICE_RELATIONS DeviceRelations;
+
 					TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_QUERY_DEVICE_RELATIONS / RemovalRelations\n");
-					return ForwardIrpAndForget(DeviceObject, Irp);
+
+					DeviceRelations = ExAllocatePoolWithTag(PagedPool,
+															FIELD_OFFSET(DEVICE_RELATIONS, Objects),
+															SERIAL_TAG);
+
+					if (!DeviceRelations)
+					{
+						Status = STATUS_INSUFFICIENT_RESOURCES;
+						break;
+					}
+
+					DeviceRelations->Count = 0;
+					Information = (ULONG_PTR)DeviceRelations;
+					Status = STATUS_SUCCESS;
+					break;
 				}
 				default:
 					TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_QUERY_DEVICE_RELATIONS / Unknown type 0x%lx\n",
 						Stack->Parameters.QueryDeviceRelations.Type);
 					return ForwardIrpAndForget(DeviceObject, Irp);
 			}
+			break;
+		}
+		case IRP_MN_QUERY_INTERFACE: /* (optional) 0x8 */
+		{
+			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_QUERY_INTERFACE\n");
+			return ForwardIrpAndForget(DeviceObject, Irp);
+		}
+		case IRP_MN_QUERY_CAPABILITIES: /* (optional) 0x9 */
+		{
+			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_QUERY_CAPABILITIES\n");
+
+			DeviceExtension = DeviceObject->DeviceExtension;
+
+			if (IoForwardIrpSynchronously(DeviceExtension->LowerDevice, Irp))
+			{
+				Status = Irp->IoStatus.Status;
+			}
+			else
+			{
+				Status = STATUS_UNSUCCESSFUL;
+			}
+
 			break;
 		}
 		case IRP_MN_FILTER_RESOURCE_REQUIREMENTS: /* (optional) 0xd */

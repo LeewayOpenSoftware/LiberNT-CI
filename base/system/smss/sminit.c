@@ -872,7 +872,7 @@ VOID
 SmpLoadBootConfigurationStore(
     _In_ PUNICODE_STRING SystemPartition)
 {
-    static const PCWSTR StorePaths[] = { L"\\EFI\\LiberNT\\Boot\\BCD", L"\\Boot\\BCD" };
+    static const PCWSTR StorePaths[] = { L"\\EFI\\Orosi\\Boot\\BCD", L"\\Boot\\BCD" };
     static BOOLEAN Attempted;
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\BCD00000000");
     OBJECT_ATTRIBUTES KeyAttributes, FileAttributes;
@@ -2709,6 +2709,66 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
     return Status;
 }
 
+/* Records the boot-time EnableLUA: UAC consumers read it, so a policy change takes effect at
+ * the next start, as on Windows. The old record goes first: absent, readers use the policy. */
+static
+VOID
+SmpRecordEnableLUA(VOID)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName, ValueName;
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    HANDLE KeyHandle, SessionKey;
+    ULONG Length, EnableLUA = 1;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&KeyName,
+        L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Session Manager");
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&SessionKey, KEY_SET_VALUE, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("SMSS: Cannot open the Session Manager key to record EnableLUA: 0x%x\n", Status);
+        return;
+    }
+    RtlInitUnicodeString(&ValueName, L"EnableLUABoot");
+    Status = NtDeleteValueKey(SessionKey, &ValueName);
+    if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        /* A record that cannot be removed may be stale: write over it below, or say so */
+        DPRINT1("SMSS: Cannot remove the previous EnableLUABoot: 0x%x\n", Status);
+    }
+
+    RtlInitUnicodeString(&KeyName,
+        L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes);
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitUnicodeString(&ValueName, L"EnableLUA");
+        Status = NtQueryValueKey(KeyHandle,
+                                 &ValueName,
+                                 KeyValuePartialInformation,
+                                 Info,
+                                 sizeof(Buffer),
+                                 &Length);
+        NtClose(KeyHandle);
+        if (NT_SUCCESS(Status) &&
+            Info->Type == REG_DWORD &&
+            Info->DataLength == sizeof(ULONG))
+        {
+            EnableLUA = *(PULONG)Info->Data;
+        }
+    }
+
+    RtlInitUnicodeString(&ValueName, L"EnableLUABoot");
+    Status = NtSetValueKey(SessionKey, &ValueName, 0, REG_DWORD, &EnableLUA, sizeof(EnableLUA));
+    if (!NT_SUCCESS(Status))
+        DPRINT1("SMSS: Cannot record EnableLUABoot: 0x%x\n", Status);
+    NtClose(SessionKey);
+}
+
 NTSTATUS
 NTAPI
 SmpInit(IN PUNICODE_STRING InitialCommand,
@@ -2829,6 +2889,8 @@ SmpInit(IN PUNICODE_STRING InitialCommand,
         *ProcessHandle = SmpWindowsSubSysProcess;
         NtSetEvent(EventHandle, NULL);
         NtClose(EventHandle);
+
+        SmpRecordEnableLUA();
     }
 
     /* All done */

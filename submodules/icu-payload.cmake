@@ -8,8 +8,12 @@
 
 set(ICU_PAYLOAD_RELEASE "72.1-1")
 set(ICU_PAYLOAD_SHA256_arm64 "9d5d74e3f85066116953d168303d0577e2a218bfc48ed12b003fb9339906e8c8")
-# amd64 and i386: provisional, from a local build; no release asset is published yet.
-set(ICU_PAYLOAD_SHA256_amd64 "67ee365167f9394e41354221a7499ea2cc52a545b5d0c1250a96cc1c1403e275")
+# amd64: the published release asset, reproduced from the SHASUM512-verified icu4c-72_1 source.
+set(ICU_PAYLOAD_SHA256_amd64 "5c583b89b122298d6e9765a2537ad30dea7327a1a1ac13a62ab9048aa67f53aa")
+# The dll that actually ships, checked after the extract below; empty means "do not check".
+set(ICU_PAYLOAD_DLL_SHA256_amd64 "b579d2c841e62fddf26d6ccb337e29eb8c8eddb629ddb103976d1578cb6cb3b5")
+# i386: a provisional local-build hash that matches nothing, so the stub stays; rebuild it the way
+# amd64 was done when i386 is wanted.
 set(ICU_PAYLOAD_SHA256_i386 "bb2057ed660e78538afc28bb39904ec72ecf3279375840ff88f4751aacd5b2bc")
 set(ICU_PAYLOAD "" CACHE FILEPATH "Local ICU payload .zip used instead of downloading the release asset")
 
@@ -59,5 +63,15 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_payload_zip}"
 
 if(NOT EXISTS "${_payload_extract}/system32/icu.dll")
     message(FATAL_ERROR "The ICU payload lacks system32/icu.dll")
+endif()
+
+# The dll is what gets cataloged and installed, so verify it and not only its wrapper.
+set(_payload_dll_want "${ICU_PAYLOAD_DLL_SHA256_${ARCH}}")
+if(_payload_dll_want)
+    file(SHA256 "${_payload_extract}/system32/icu.dll" _payload_dll_hash)
+    if(NOT _payload_dll_hash STREQUAL _payload_dll_want)
+        message(FATAL_ERROR "The ICU payload icu.dll is not the pinned one "
+            "(SHA256 ${_payload_dll_hash}, expected ${_payload_dll_want})")
+    endif()
 endif()
 set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_FILES "${_payload_extract}/system32/icu.dll")

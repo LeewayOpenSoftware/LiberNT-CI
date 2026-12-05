@@ -264,6 +264,9 @@ KiDispatchExceptionToUser(
     TrapFrame->SegGs = KGDT64_R3_DATA | RPL_MASK;
     TrapFrame->SegSs = KGDT64_R3_DATA | RPL_MASK;
 
+    /* The dispatcher runs without the alignment checking the faulting code asked for */
+    TrapFrame->EFlags &= ~EFLAGS_ALIGN_CHECK;
+
     /* Set RIP to the User-mode Dispatcher */
     TrapFrame->Rip = (ULONG64)KeUserExceptionDispatcher;
     KiInstrumentTrapFrame(TrapFrame);
@@ -527,6 +530,7 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
                 ExceptionRecord->ExceptionInformation[0],
                 ExceptionRecord->ExceptionInformation[1]);
 
+        ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
         ZwTerminateProcess(NtCurrentProcess(), ExceptionRecord->ExceptionCode);
         KeBugCheckEx(KMODE_EXCEPTION_NOT_HANDLED,
                      ExceptionRecord->ExceptionCode,

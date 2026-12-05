@@ -21,7 +21,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define CER_NAME L"trust\\Leeway-LiberNT-Update-DEV.cer"
+#define CER_NAME L"trust\\Leeway-Orosi-Update-DEV.cer"
 
 #ifdef LN_TESTING
 BOOL LnTestLockedAsPending = FALSE;
@@ -144,6 +144,55 @@ static DWORD CtxInit(CTX *c, const LN_TARGET *t, const char *id, const char *ver
     err = LnStoreLoadManifest(t, id, ver, &c->m);
     if (!err)
         LnTransactionId(t->identity, c->m.packageId, c->m.releaseVersion, c->m.manifestSha256, c->op, c->txid);
+    return err;
+}
+
+static DWORD ManifestClone(const LN_MANIFEST *src, LN_MANIFEST *dst)
+{
+    size_t i;
+
+    memset(dst, 0, sizeof(*dst));
+    *dst = *src;
+    dst->items = NULL;
+    if (!src->itemCount)
+        return ERROR_SUCCESS;
+    dst->items = (LN_ITEM *)calloc(src->itemCount, sizeof(*dst->items));
+    if (!dst->items)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    for (i = 0; i < src->itemCount; i++)
+    {
+        dst->items[i] = src->items[i];
+        if (src->items[i].path)
+        {
+            dst->items[i].path = _wcsdup(src->items[i].path);
+            if (!dst->items[i].path)
+                goto fail;
+        }
+        if (src->items[i].target)
+        {
+            dst->items[i].target = _wcsdup(src->items[i].target);
+            if (!dst->items[i].target)
+                goto fail;
+        }
+    }
+    return ERROR_SUCCESS;
+fail:
+    LnManifestFree(dst);
+    return ERROR_NOT_ENOUGH_MEMORY;
+}
+
+static DWORD CtxInitVerified(CTX *c, const LN_TARGET *t,
+                             const LN_MANIFEST *verified)
+{
+    DWORD err;
+
+    memset(c, 0, sizeof(*c));
+    c->t = t;
+    c->op = "install";
+    err = ManifestClone(verified, &c->m);
+    if (!err)
+        LnTransactionId(t->identity, c->m.packageId, c->m.releaseVersion,
+                        c->m.manifestSha256, c->op, c->txid);
     return err;
 }
 
@@ -301,6 +350,18 @@ DWORD LnServicingAddPackage(const LN_TARGET *t, const WCHAR *pkgDir, char txId[6
     {
         Journal(&c, "failed", "error", ErrText(err, buf));              /* rejected before staging */
         goto cleanup;
+    }
+    {
+        char why[200];
+
+        err = LnPackageCheckApplicability(t, &c.m, why);        /* requires / supersedes against the store */
+        if (err)
+        {
+            if (why[0])
+                LogLine(t, c.txid, why);
+            Journal(&c, "failed", "error", ErrText(err, buf));
+            goto cleanup;
+        }
     }
 
     err = LnJournalRead(t, &j);
@@ -667,6 +728,20 @@ static DWORD ApplyItem(const CTX *c, const LN_ITEM *it, BOOL *pending)
     if (!strcmp(cur, it->sha256))
         goto verify;                                    /* already in place (resumed transaction) */
 
+    /* boot class: never applied inline. The boot applier stages X.new beside the target, keeps the previous
+     * file as X.old and swaps by rename, then reboots into the new set (S1-BOOT-CLASS-DESIGN.md). It can only
+     * swap a file that exists. */
+    if (it->bootClass)
+    {
+        if (!cur[0])
+        {
+            err = LN_E_PRECONDITION;
+            goto out;
+        }
+        *pending = TRUE;
+        goto out;
+    }
+
     /* only an existing file can be a mapped image: a brand-new file (add-file) applies inline */
     if ((c->t->mode == LnTargetOnline || TEST_LOCKED_AS_PENDING) && cur[0] && IsUnderSystemDir(it->target))
     {
@@ -901,7 +976,7 @@ static DWORD DoRollback(CTX *c, const char *why)
  * the offline root is checked for the exe; its BootExecute lives in unmounted
  * hives, and an image that carries the exe came from an installed system. */
 /* TRUE when a raw BootExecute value (REG_SZ or REG_MULTI_SZ, maybe unterminated or
- * without the double NUL) lists the LiberNT boot applier. `bytes` is the buffer
+ * without the double NUL) lists the Orosi boot applier. `bytes` is the buffer
  * size in bytes. Each entry is matched by its first token (up to a space), with
  * any path and a trailing ".exe" stripped, case-insensitively. */
 BOOL
@@ -926,7 +1001,7 @@ LnBootExecuteListed(const WCHAR *multiSz, size_t bytes)
         len = wcslen(base);
         if (len > 4 && _wcsicmp(base + len - 4, L".exe") == 0)
             base[len - 4] = 0;
-        if (_wcsicmp(base, L"LiberNTUpdatePending") == 0)
+        if (_wcsicmp(base, L"OrosiUpdatePending") == 0)
             return TRUE;
     }
     return FALSE;
@@ -937,7 +1012,7 @@ RequireBootApplier(const LN_TARGET *t)
 {
     if (t->mode == LnTargetImage)
     {
-        WCHAR *p = LnTargetFile(t, L"Windows\\System32\\LiberNTUpdatePending.exe");
+        WCHAR *p = LnTargetFile(t, L"Windows\\System32\\OrosiUpdatePending.exe");
         DWORD attrs;
 
         if (!p)
@@ -956,7 +1031,7 @@ RequireBootApplier(const LN_TARGET *t)
         n = GetSystemDirectoryW(exe, MAX_PATH - 30);
         if (n == 0)
             return ERROR_NOT_ENOUGH_MEMORY;
-        wcscat(exe, L"\\LiberNTUpdatePending.exe");
+        wcscat(exe, L"\\OrosiUpdatePending.exe");
         if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES)
             return LN_E_NO_BOOT_APPLIER;
         r = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
@@ -1014,6 +1089,493 @@ RemoveAttemptRecord(const LN_TARGET *t, const char *txid)
     if (LnServicingReadAttempt(t, &rec) == ERROR_SUCCESS && !strcmp(rec.transactionId, txid))
         DeleteFileW(a);
     free(a);
+}
+
+/* Boot-class precheck (review N2): the previous kernel set is only recoverable through the freeldr Fallback
+ * entry, which must name exactly the <name>.old files this swap will keep. Read-only. The ESP has no drive
+ * letter: its NT path is the SystemPartition value of HKLM\SYSTEM\Setup. */
+static DWORD BootClassPrecheck(const LN_TARGET *t, const LN_MANIFEST *m, char *why, size_t whyCch)
+{
+    const WCHAR *targets[8];
+    size_t n = 0, i;
+    WCHAR path[MAX_PATH + 64];
+    BYTE *ini = NULL;
+    size_t len = 0;
+    DWORD err;
+    BOOL any = FALSE;
+    int group = 0, g, mask = 0;
+    size_t total = 0;
+
+    /* targets[] collects the trio files only: group 3 may ride with the trio (ntdll and the kernel are
+     * coupled), drivers go in a package of their own, and the fallback-entry check below needs the trio */
+    for (i = 0; i < m->itemCount; i++)
+    {
+        if (!m->items[i].bootClass)
+            continue;
+        any = TRUE;
+        total++;
+        g = LnTargetBootGroup(m->items[i].target);
+        mask |= 1 << g;
+        if (g == 1 && n < RTL_NUMBER_OF(targets))
+            targets[n++] = m->items[i].target;
+    }
+    if (!any)
+        return ERROR_SUCCESS;
+    if ((mask & (1 << 2)) && mask != (1 << 2))
+    {
+        strcpy(why, "drivers go in a boot-class package of their own");
+        return LN_E_PRECONDITION;
+    }
+    group = (mask & (1 << 1)) ? 1 : ((mask & (1 << 3)) ? 3 : 2);
+    if (t->mode != LnTargetOnline)
+    {
+        strcpy(why, "a boot-class update is applied online only");
+        return LN_E_PRECONDITION;
+    }
+    path[0] = 0;
+#ifdef LN_TESTING
+    {
+        DWORD k = GetEnvironmentVariableW(L"LNUPDATE_FREELDR_INI", path, RTL_NUMBER_OF(path));
+
+        if (k == 0 || k >= RTL_NUMBER_OF(path))
+            path[0] = 0;
+    }
+#endif
+    if (!path[0])
+    {
+        WCHAR part[MAX_PATH];
+        DWORD cb = sizeof(part);
+
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", L"SystemPartition", RRF_RT_REG_SZ, NULL, part, &cb) !=
+            ERROR_SUCCESS)
+        {
+            strcpy(why, "cannot find the system partition to read freeldr.ini");
+            return LN_E_PRECONDITION;
+        }
+        wcscpy(path, L"\\\\?\\GLOBALROOT");
+        wcsncat(path, part, RTL_NUMBER_OF(path) - wcslen(path) - 16);
+        wcscat(path, L"\\freeldr.ini");
+    }
+    err = LnReadFileAll(path, &ini, &len);
+    if (err)
+    {
+        strcpy(why, "cannot read freeldr.ini");
+        return LN_E_PRECONDITION;
+    }
+    if (total > 8)
+    {
+        strcpy(why, "at most 8 boot-class files per transaction");
+        free(ini);
+        return LN_E_PRECONDITION;
+    }
+    if (group == 2 || group == 3)
+    {
+        /* drivers, or group 3 without the trio: the trio stays, but a fallback boot must exist (the entry and
+         * its .old files), because that boot is what loads the swapped files from their .old pre-image */
+        char old[3][80];
+        size_t k;
+
+        if (!LnFreeldrFallbackPresent((const char *)ini, len, old, why, whyCch))
+        {
+            free(ini);
+            return LN_E_PRECONDITION;
+        }
+        free(ini);
+        for (k = 0; k < 3; k++)
+        {
+            WCHAR rel[128] = L"Windows\\System32\\";
+            size_t q, base = wcslen(rel);
+            WCHAR *fp;
+            DWORD attr;
+
+            for (q = 0; old[k][q] && base + q < RTL_NUMBER_OF(rel) - 1; q++)
+                rel[base + q] = (WCHAR)(unsigned char)old[k][q];
+            rel[base + q] = 0;
+            fp = LnTargetFile(t, rel);
+            if (!fp)
+                return ERROR_NOT_ENOUGH_MEMORY;
+            attr = GetFileAttributesW(fp);
+            free(fp);
+            if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+            {
+                strcpy(why, "a .old kernel, HAL or bootvid the fallback entry loads is not on disk: no fallback boot for a driver swap");
+                return LN_E_PRECONDITION;
+            }
+        }
+        return ERROR_SUCCESS;
+    }
+    if (n != 3 || !LnFreeldrFallbackMatches((const char *)ini, len, targets, n, why, whyCch))
+    {
+        if (n != 3)
+            strcpy(why, "the package must carry exactly the kernel, HAL and bootvid files");
+        free(ini);
+        return LN_E_PRECONDITION;
+    }
+    free(ini);
+    return ERROR_SUCCESS;
+}
+
+/* Boot-class identity at confirm (B1 review N4). Three independent witnesses, all must hold:
+ *   1. no loaded module comes from a *.old file (freeldr keeps the real path in FullDllName while the alias is
+ *      the BaseDllName), and the load options name none (checked by the caller);
+ *   2. the on-disk target equals the manifest hash (checked by the caller);
+ *   3. the module the alias names (load order 0 = kernel, 1 = HAL, bootvid by file name) IS the new build:
+ *      SystemModuleInformationEx (class 77) gives its PE ImageCheckSum and TimeDateStamp, compared with
+ *      LnPeIdentity of the new file, plus SizeOfImage.
+ * A kernel without class 77 (STATUS_INVALID_INFO_CLASS) falls back to the size gate on class 11 alone, which is a
+ * "previous set not running" check and NOT an identity check; the fallback is logged. */
+typedef struct _LN_SYS_MODULE
+{
+    PVOID Section;
+    PVOID MappedBase;
+    PVOID ImageBase;
+    ULONG ImageSize;
+    ULONG Flags;
+    USHORT LoadOrderIndex, InitOrderIndex, LoadCount, OffsetToFileName;
+    UCHAR FullPathName[256];
+} LN_SYS_MODULE;
+
+typedef struct _LN_SYS_MODULE_EX
+{
+    ULONG NextOffset;
+    LN_SYS_MODULE Base;
+    ULONG ImageCheckSum;
+    ULONG TimeDateStamp;
+    PVOID DefaultBase;
+} LN_SYS_MODULE_EX;
+
+#define LN_STATUS_INVALID_INFO_CLASS ((LONG)0xC0000003L)
+
+/* Query a system information class into a growing buffer. Returns the NTSTATUS; *out is malloc'd on success. */
+static LONG QuerySystemInfoGrow(ULONG infoClass, BYTE **out, ULONG *outLen);
+
+/* SystemProcessInformation, the fields we read (the layout is the NT one: three LARGE_INTEGERs precede the
+ * times; ImageName and UniqueProcessId follow the times) */
+typedef struct _LN_SYS_PROCESS
+{
+    ULONG NextEntryOffset;
+    ULONG NumberOfThreads;
+    LARGE_INTEGER Spare[3];
+    LARGE_INTEGER CreateTime, UserTime, KernelTime;
+    struct { USHORT Length, MaximumLength; WCHAR *Buffer; } ImageName;   /* UNICODE_STRING */
+    LONG BasePriority;
+    HANDLE UniqueProcessId;
+} LN_SYS_PROCESS;
+
+/* Group 3 critical process (smss, csrss, wininit, winlogon, services, lsass): no process may run from a
+ * *.old image; at least one process of that name must run; when its image headers can be read, they must
+ * carry the new file's identity (a protected process that cannot be opened passes on the name alone, logged). */
+static DWORD CheckRunningProcess(const LN_TARGET *t, const char *txid, const WCHAR *base, DWORD size, DWORD sum,
+                                 DWORD ts, char *why)
+{
+    typedef LONG (NTAPI *PFN_QIP)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    PFN_QIP qip = (PFN_QIP)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    BYTE *buf = NULL;
+    ULONG cb = 0;
+    const BYTE *p;
+    size_t bl = wcslen(base), found = 0, verified = 0;
+    DWORD result = ERROR_SUCCESS;
+
+    if (QuerySystemInfoGrow(5 /* SystemProcessInformation */, &buf, &cb) < 0)
+    {
+        strcpy(why, "cannot read the process list");
+        return LN_E_PRECONDITION;
+    }
+    for (p = buf;;)
+    {
+        const LN_SYS_PROCESS *e = (const LN_SYS_PROCESS *)p;
+        size_t nl;
+
+        if (p + sizeof(*e) > buf + cb)
+            break;
+        nl = e->ImageName.Length / sizeof(WCHAR);
+        if (e->ImageName.Buffer && nl >= 4 && !_wcsnicmp(e->ImageName.Buffer + nl - 4, L".old", 4))
+        {
+            strcpy(why, "a critical process runs from a *.old image: the previous set is running");
+            result = LN_E_PRECONDITION;
+            break;
+        }
+        if (e->ImageName.Buffer && nl == bl && !_wcsnicmp(e->ImageName.Buffer, base, bl))
+        {
+            HANDLE h;
+
+            found++;
+            h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, (DWORD)(ULONG_PTR)e->UniqueProcessId);
+            if (h && qip)
+            {
+                struct { LONG ExitStatus; PVOID Peb; ULONG_PTR Affinity; LONG Priority; ULONG_PTR Pid, ParentPid; } pbi;
+                ULONG got = 0;
+                PVOID imageBase = NULL;
+                BYTE hdr[1024];
+                SIZE_T rd = 0;
+                DWORD lsize = 0, lsum = 0, lts = 0;
+
+                memset(&pbi, 0, sizeof(pbi));
+                if (qip(h, 0 /* ProcessBasicInformation */, &pbi, sizeof(pbi), &got) >= 0 && pbi.Peb &&
+                    ReadProcessMemory(h, (const BYTE *)pbi.Peb + 2 * sizeof(PVOID), &imageBase, sizeof(imageBase), &rd) &&
+                    imageBase && ReadProcessMemory(h, imageBase, hdr, sizeof(hdr), &rd) && rd == sizeof(hdr) &&
+                    LnPeIdentity(hdr, sizeof(hdr), &lsize, &lsum, &lts))
+                {
+                    if (lsize != size || lsum != sum || lts != ts)
+                    {
+                        strcpy(why, "a critical process does not run the new file: TimeDateStamp/CheckSum/SizeOfImage differ");
+                        result = LN_E_PRECONDITION;
+                    }
+                    else
+                        verified++;
+                }
+                CloseHandle(h);
+            }
+            else if (h)
+                CloseHandle(h);
+            if (result)
+                break;
+        }
+        if (!e->NextEntryOffset)
+            break;
+        p += e->NextEntryOffset;
+    }
+    free(buf);
+    if (!result && !found)
+    {
+        strcpy(why, "a critical process of the new set is not running");
+        result = LN_E_PRECONDITION;
+    }
+    if (!result && !verified)
+        LogLine(t, txid, "confirm: a critical process could not be opened; its name was checked, not its image identity");
+    return result;
+}
+
+static LONG QuerySystemInfoGrow(ULONG infoClass, BYTE **out, ULONG *outLen)
+{
+    typedef LONG (NTAPI *PFN_QSI)(ULONG, PVOID, ULONG, PULONG);
+    PFN_QSI qsi = (PFN_QSI)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    ULONG cb = 0x10000, i;
+    BYTE *buf = NULL;
+    LONG st = (LONG)0xC0000001L;
+
+    *out = NULL;
+    if (!qsi)
+        return st;
+    for (i = 0; i < 6; i++)
+    {
+        ULONG got = 0;
+        BYTE *nb = (BYTE *)realloc(buf, cb);
+
+        if (!nb)
+        {
+            free(buf);
+            return (LONG)0xC0000017L;
+        }
+        buf = nb;
+        st = qsi(infoClass, buf, cb, &got);
+        if (st >= 0)
+        {
+            *out = buf;
+            *outLen = cb;
+            return st;
+        }
+        if (st != (LONG)0xC0000004L)            /* STATUS_INFO_LENGTH_MISMATCH: grow, anything else: stop */
+            break;
+        cb = (got > cb) ? got + 4096 : cb * 2;
+    }
+    free(buf);
+    return st;
+}
+
+static DWORD BootLoadedSetIsNew(const LN_TARGET *t, const char *txid, const LN_MANIFEST *m, char *why, size_t whyCch)
+{
+    BYTE *buf = NULL, *bufx = NULL;
+    ULONG cb = 0, cbx = 0, count = 0, i;
+    const LN_SYS_MODULE *mods;
+    const LN_SYS_MODULE_EX *exs[512];
+    ULONG nex = 0;
+    LONG st, stx;
+    size_t k;
+    DWORD result = ERROR_SUCCESS;
+
+    st = QuerySystemInfoGrow(11 /* SystemModuleInformation */, &buf, &cb);
+    if (st < 0)
+    {
+        strcpy(why, "cannot read the loaded module list");
+        return LN_E_PRECONDITION;
+    }
+    count = *(ULONG *)buf;
+    mods = (const LN_SYS_MODULE *)(buf + sizeof(PVOID));            /* RTL_PROCESS_MODULES: ULONG + padding */
+    if ((BYTE *)mods + (size_t)count * sizeof(LN_SYS_MODULE) > buf + cb)
+        count = (ULONG)((buf + cb - (BYTE *)mods) / sizeof(LN_SYS_MODULE));
+
+    for (i = 0; i < count; i++)
+    {
+        const char *name = (const char *)mods[i].FullPathName;
+        size_t nl = strlen(name);
+
+        if (nl >= 4 && !_stricmp(name + nl - 4, ".old"))
+        {
+            strcpy(why, "a loaded module comes from a *.old file: the previous set is running");
+            result = LN_E_PRECONDITION;
+            goto out;
+        }
+    }
+
+    stx = QuerySystemInfoGrow(77 /* SystemModuleInformationEx */, &bufx, &cbx);
+    if (stx >= 0)
+    {
+        const BYTE *p = bufx;
+
+        for (;;)
+        {
+            const LN_SYS_MODULE_EX *e = (const LN_SYS_MODULE_EX *)p;
+
+            if (p + sizeof(*e) > bufx + cbx || nex >= RTL_NUMBER_OF(exs))
+                break;
+            exs[nex++] = e;
+            if (!e->NextOffset)
+                break;
+            p += e->NextOffset;
+        }
+    }
+    else if (stx == LN_STATUS_INVALID_INFO_CLASS)
+    {
+        LogLine(t, txid, "confirm: SystemModuleInformationEx is not available on this kernel; only the size gate applies");
+    }
+    else
+    {
+        strcpy(why, "cannot read the extended loaded module list");
+        result = LN_E_PRECONDITION;
+        goto out;
+    }
+
+    for (k = 0; k < m->itemCount; k++)
+    {
+        WCHAR *tp;
+        BYTE hdr[1024];
+        DWORD got = 0, size = 0, sum = 0, ts = 0;
+        HANDLE h;
+        ULONG idx = (ULONG)-1;
+        const WCHAR *base;
+        size_t bl;
+
+        if (!m->items[k].bootClass)
+            continue;
+        tp = LnTargetFile(t, m->items[k].target);
+        if (!tp)
+        {
+            result = ERROR_NOT_ENOUGH_MEMORY;
+            goto out;
+        }
+        h = CreateFileW(tp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+        free(tp);
+        if (h == INVALID_HANDLE_VALUE || !ReadFile(h, hdr, sizeof(hdr), &got, NULL) ||
+            !LnPeIdentity(hdr, got, &size, &sum, &ts))
+        {
+            if (h != INVALID_HANDLE_VALUE)
+                CloseHandle(h);
+            strcpy(why, "cannot read the PE identity of a boot-class target");
+            result = LN_E_PRECONDITION;
+            goto out;
+        }
+        CloseHandle(h);
+
+        /* only the module the alias names: kernel = load order 0, HAL = 1, bootvid by file name; a driver
+         * by its file name, and it must be loaded (a Start 0/1 driver that is not running is not confirmed) */
+        base = wcsrchr(m->items[k].target, L'\\');
+        base = base ? base + 1 : m->items[k].target;
+        if (LnTargetBootGroup(m->items[k].target) == 3 && _wcsicmp(base, L"ntdll.dll") == 0)
+        {
+            /* the system DLL: this process maps it; its headers in memory carry the running identity */
+            HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+            WCHAR path[MAX_PATH];
+            DWORD n = nt ? GetModuleFileNameW(nt, path, MAX_PATH) : 0;
+            DWORD lsize = 0, lsum = 0, lts = 0;
+
+            if (!nt || n == 0 || n >= MAX_PATH)
+            {
+                strcpy(why, "cannot find the running ntdll");
+                result = LN_E_PRECONDITION;
+                goto out;
+            }
+            if (n >= 4 && !_wcsicmp(path + n - 4, L".old"))
+            {
+                strcpy(why, "the running ntdll is a *.old file: the previous set is running");
+                result = LN_E_PRECONDITION;
+                goto out;
+            }
+            if (!LnPeIdentity((const BYTE *)nt, 1024, &lsize, &lsum, &lts) || lsize != size || lsum != sum || lts != ts)
+            {
+                strcpy(why, "the running ntdll is not the new file: TimeDateStamp/CheckSum/SizeOfImage differ");
+                result = LN_E_PRECONDITION;
+                goto out;
+            }
+            continue;
+        }
+        if (LnTargetBootGroup(m->items[k].target) == 3 && (bl = wcslen(base)) > 4 && _wcsicmp(base + bl - 4, L".exe") == 0)
+        {
+            /* a critical process: it must be running, from a file of that name, with the new identity */
+            result = CheckRunningProcess(t, txid, base, size, sum, ts, why);
+            if (result)
+                goto out;
+            continue;
+        }
+        if (LnTargetBootGroup(m->items[k].target) != 1)
+        {
+            /* a driver, or win32k: the loaded module with that file name */
+            char nb[64];
+            size_t q;
+
+            for (q = 0; base[q] && q < sizeof(nb) - 1; q++)
+                nb[q] = (char)base[q];
+            nb[q] = 0;
+            for (i = 0; i < count; i++)
+            {
+                const char *p = (const char *)mods[i].FullPathName + mods[i].OffsetToFileName;
+
+                if (!_stricmp(p, nb))
+                    idx = i;
+            }
+            if (idx >= count)
+            {
+                strcpy(why, "a boot-class module is not loaded: the new set did not bring it up");
+                result = LN_E_PRECONDITION;
+                goto out;
+            }
+        }
+        else if (!_wcsnicmp(base, L"nt", 2))
+            idx = 0;
+        else if (!_wcsnicmp(base, L"hal", 3))
+            idx = 1;
+        else if (!_wcsicmp(base, L"bootvid.dll"))
+        {
+            for (i = 0; i < count; i++)
+            {
+                const char *p = (const char *)mods[i].FullPathName + mods[i].OffsetToFileName;
+
+                if (!_stricmp(p, "bootvid.dll"))
+                    idx = i;
+            }
+        }
+        if (idx >= count || mods[idx].ImageSize != size)
+        {
+            strcpy(why, "the module the alias names does not have the SizeOfImage of the new file");
+            result = LN_E_PRECONDITION;
+            goto out;
+        }
+        if (stx >= 0)
+        {
+            if (idx >= nex || exs[idx]->TimeDateStamp != ts || exs[idx]->ImageCheckSum != sum)
+            {
+                strcpy(why, "the loaded module's TimeDateStamp/CheckSum differ from the new file: not the new build");
+                result = LN_E_PRECONDITION;
+                goto out;
+            }
+        }
+    }
+out:
+    (void)whyCch;
+    free(buf);
+    free(bufx);
+    return result;
 }
 
 static DWORD WritePlan(const CTX *c, const BOOL *pending)
@@ -1115,7 +1677,8 @@ static DWORD WritePlan(const CTX *c, const BOOL *pending)
 
         err |= LnBufAppendStr(&b, "{\"seq\":");
         err |= LnBufAppendStr(&b, idx);
-        err |= LnBufAppendStr(&b, oldSha[0] ? ",\"type\":\"replace-file\"" : ",\"type\":\"add-file\"");
+        err |= LnBufAppendStr(&b, it->bootClass ? ",\"type\":\"swap-file\""
+                                                : (oldSha[0] ? ",\"type\":\"replace-file\"" : ",\"type\":\"add-file\""));
         err |= LnBufAppendStr(&b, ",\"component\":");
         err |= LnBufAppendJsonString(&b, c->m.packageId);
         err |= LnBufAppendStr(&b, ",\"version\":");
@@ -1293,6 +1856,20 @@ DWORD LnServicingApplyPackage(const LN_TARGET *t, const char *packageId, const c
         }
     }
 
+    /* boot class: the Fallback entry must name the .old set this swap keeps (read-only, before any change) */
+    {
+        char why[160];
+
+        why[0] = 0;
+        err = BootClassPrecheck(t, &c.m, why, sizeof(why));
+        if (err)
+        {
+            LogLine(t, c.txid, why);
+            Journal(&c, "failed", "error", ErrText(err, buf));
+            goto fail_logged;
+        }
+    }
+
     /* prepared: backups taken and verified, undo.json written, before any change */
     {
         UNDO existing[1];
@@ -1380,27 +1957,20 @@ cleanup:
 
 /* ---- rollback ----------------------------------------------------------- */
 
-DWORD LnServicingRollback(const LN_TARGET *t, const char *packageId, const char *version, char txId[65])
+static DWORD RollbackCtx(CTX *c, char txId[65])
 {
-    CTX c;
     LN_JOURNAL j;
     const LN_JENTRY *last;
     DWORD err;
 
     if (txId)
         txId[0] = 0;
-    err = CtxInit(&c, t, packageId, version, "apply");
-    if (err)
-        return err;
     if (txId)
-        strcpy(txId, c.txid);
-    err = LnJournalRead(t, &j);
+        strcpy(txId, c->txid);
+    err = LnJournalRead(c->t, &j);
     if (err)
-    {
-        LnManifestFree(&c.m);
         return err;
-    }
-    last = LastOf(&j, c.txid);
+    last = LastOf(&j, c->txid);
     if (!last)
         err = LN_E_NOT_FOUND;
     else if (!strcmp(last->phase, "rolled-back") || !strcmp(last->phase, "staged"))
@@ -1411,21 +1981,50 @@ DWORD LnServicingRollback(const LN_TARGET *t, const char *packageId, const char 
         /* re-read the phase: a rolled-back transaction needs nothing more */
         LN_JOURNAL j2;
 
-        err = LnJournalRead(t, &j2);
+        err = LnJournalRead(c->t, &j2);
         if (!err)
         {
-            last = LastOf(&j2, c.txid);
+            last = LastOf(&j2, c->txid);
             if (last && !strcmp(last->phase, "rolled-back"))
             {
                 LnJournalFree(&j2);
-                LnManifestFree(&c.m);
                 return ERROR_SUCCESS;
             }
             LnJournalFree(&j2);
         }
     }
     if (!err || err == ERROR_SUCCESS)
-        err = DoRollback(&c, NULL);
+        err = DoRollback(c, NULL);
+    return err;
+}
+
+DWORD LnServicingRollback(const LN_TARGET *t, const char *packageId, const char *version, char txId[65])
+{
+    CTX c;
+    DWORD err;
+
+    if (txId)
+        txId[0] = 0;
+    err = CtxInit(&c, t, packageId, version, "apply");
+
+    if (!err)
+        err = RollbackCtx(&c, txId);
+    LnManifestFree(&c.m);
+    return err;
+}
+
+DWORD LnServicingRollbackVerified(const LN_TARGET *t, const LN_MANIFEST *verified,
+                                  char txId[65])
+{
+    CTX c;
+    DWORD err;
+
+    if (txId)
+        txId[0] = 0;
+    err = CtxInitVerified(&c, t, verified);
+
+    if (!err)
+        err = RollbackCtx(&c, txId);
     LnManifestFree(&c.m);
     return err;
 }
@@ -1503,6 +2102,52 @@ DWORD LnServicingConfirmHealth(const LN_TARGET *t, const char *packageId, const 
         LnManifestFree(&c.m);
         return err;
     }
+    /* boot class (B2 review M1 + B1 N4): the swap boot has not proven anything, and a boot that loaded the
+     * previous set (the Fallback entry, automatic or manual) must NEVER confirm the new one. The loader's own
+     * option string says which set is loaded. Unreadable = refuse. */
+    for (i = 0; i < c.m.itemCount; i++)
+    {
+        if (c.m.items[i].bootClass)
+            break;
+    }
+    if (i < c.m.itemCount)
+    {
+        WCHAR opts[1024];
+        DWORD cb = sizeof(opts) - sizeof(WCHAR);
+        const char *why = NULL;
+
+        if (early)
+            why = "confirm refused: the swap boot has not rebooted into the new kernel set yet";
+        else if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control", L"SystemStartOptions",
+                              RRF_RT_REG_SZ, NULL, opts, &cb) != ERROR_SUCCESS)
+            why = "confirm refused: cannot read the load options to tell which kernel set is running";
+        else if (LnOptionsUseOldTrio(opts))
+            why = "confirm refused: the previous kernel set is running, not the new one";
+        else
+        {
+            char idwhy[160];
+
+            idwhy[0] = 0;
+            if (BootLoadedSetIsNew(t, c.txid, &c.m, idwhy, sizeof(idwhy)) != ERROR_SUCCESS)
+            {
+                LogLine(t, c.txid, idwhy[0] ? idwhy : "confirm refused: cannot verify the loaded kernel set");
+                why = "confirm refused: the loaded kernel set is not the new one";
+            }
+        }
+        if (why)
+        {
+            LogLine(t, c.txid, why);
+            LnManifestFree(&c.m);
+            return LN_E_PRECONDITION;
+        }
+        err = LnBootStateClear(t);              /* BEFORE health or the journal; a failure fails the confirm */
+        if (err)
+        {
+            LogLine(t, c.txid, "confirm refused: could not clear the boot-try state");
+            LnManifestFree(&c.m);
+            return err;
+        }
+    }
     err = Journal(&c, "confirmed", "ok", NULL);
     if (!err)
     {
@@ -1510,6 +2155,67 @@ DWORD LnServicingConfirmHealth(const LN_TARGET *t, const char *packageId, const 
         RemovePlanOf(&c);
         RemoveAttemptRecord(t, c.txid);             /* the transaction is closed; a stale record would count as an attempt for the next tx */
     }
+    LnManifestFree(&c.m);
+    return err;
+}
+
+DWORD LnServicingConfirmHealthVerified(const LN_TARGET *t, const LN_MANIFEST *verified)
+{
+    CTX c;
+    LN_JOURNAL j;
+    const LN_JENTRY *last;
+    size_t i;
+    DWORD err = CtxInitVerified(&c, t, verified);
+    BOOL early = FALSE;
+    BOOL already = FALSE;
+
+    if (err)
+        return err;
+    err = LnJournalRead(t, &j);
+    if (err)
+        goto done;
+    last = LastOf(&j, c.txid);
+    if (!last)
+        err = LN_E_NOT_FOUND;
+    else if (!strcmp(last->phase, "confirmed"))
+        err = ERROR_SUCCESS;
+    else if (strcmp(last->phase, "applied") && strcmp(last->phase, "pending-first-boot"))
+        err = LN_E_BAD_STATE;
+    already = last && !strcmp(last->phase, "confirmed");
+    early = last && !strcmp(last->phase, "pending-first-boot");
+    LnJournalFree(&j);
+    if (err || already)
+        goto done;
+    for (i = 0; i < c.m.itemCount && !err; i++)
+    {
+        WCHAR *tp = LnTargetFile(t, c.m.items[i].target);
+        char h[65];
+
+        if (!tp)
+        {
+            err = ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+        err = CurrentHash(tp, h);
+        free(tp);
+        if (!err && (c.m.items[i].isDelete ? h[0] != 0 : strcmp(h, c.m.items[i].sha256)))
+            err = LN_E_VERIFY_FINAL;
+    }
+    if (err)
+    {
+        LogLine(t, c.txid, "confirm refused: a target does not match its final hash");
+        if (!early)
+            LnAttemptRecordFailure(t, c.txid);
+        goto done;
+    }
+    err = Journal(&c, "confirmed", "ok", NULL);
+    if (!err)
+    {
+        LnAttemptSetHealth(t, c.txid);
+        RemovePlanOf(&c);
+        RemoveAttemptRecord(t, c.txid);
+    }
+done:
     LnManifestFree(&c.m);
     return err;
 }
@@ -1549,6 +2255,37 @@ DWORD LnServicingRemovePackage(const LN_TARGET *t, const char *packageId, const 
     err = LnStoreRemovePackage(t, packageId, version);
     RemoveAttemptRecord(t, c.txid);             /* idempotent: close this transaction's leftover record */
     LogLine(t, c.txid, "remove-package: store entry removed (objects are immutable and stay)");
+    LnManifestFree(&c.m);
+    return err;
+}
+
+DWORD LnServicingRemovePackageVerified(const LN_TARGET *t, const LN_MANIFEST *verified)
+{
+    CTX c;
+    LN_JOURNAL j;
+    const LN_JENTRY *last;
+    DWORD err = CtxInitVerified(&c, t, verified);
+
+    if (err)
+        return err;
+    err = LnJournalRead(t, &j);
+    if (err)
+        goto done;
+    last = LastOf(&j, c.txid);
+    if (last && strcmp(last->phase, "rolled-back") &&
+        strcmp(last->phase, "staged") && strcmp(last->phase, "failed"))
+    {
+        LnJournalFree(&j);
+        err = RollbackCtx(&c, NULL);
+        if (err)
+            goto done;
+    }
+    else
+        LnJournalFree(&j);
+    err = LnStoreRemovePackage(t, c.m.packageId, c.m.releaseVersion);
+    RemoveAttemptRecord(t, c.txid);
+    LogLine(t, c.txid, "remove-package: store entry removed (objects are immutable and stay)");
+done:
     LnManifestFree(&c.m);
     return err;
 }

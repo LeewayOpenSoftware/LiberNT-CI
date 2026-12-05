@@ -22,13 +22,17 @@ MiTrimPage(
     PMI_SYSTEM System = Space->System;
     MI_PTE Pte = MiArchPteRead(Slot);
     PMI_PFN Entry;
-    ULONG Frame;
+    ULONG Frame, Protection;
+    KIRQL OldIrql;
 
     if (!MiArchPteIsValid(Pte))
         return FALSE;
 
     MI_ASSERT(!MI_VAD_IS_DIRECT(Vad));
-    MI_ASSERT(MiArchPteFrame(Pte) < System->Pfn.FrameCount);
+
+    /* A frame without a PFN entry (device memory) is not trimmed */
+    if (MiArchPteFrame(Pte) >= System->Pfn.FrameCount)
+        return FALSE;
     Frame = (ULONG)MiArchPteFrame(Pte);
     Entry = &System->Pfn.Pfn[Frame];
 
@@ -37,7 +41,12 @@ MiTrimPage(
 
     if (!Aggressive && MiArchPteIsAccessed(Pte))
     {
-        MiArchPteWrite(Slot, MiArchPteSetAccessed(Pte, FALSE));
+        /* Clear Accessed without losing a Dirty bit set meanwhile */
+        while (!MiArchPteCompareExchange(Slot, Pte, MiArchPteSetAccessed(Pte, FALSE)))
+        {
+            Pte = MiArchPteRead(Slot);
+            MI_ASSERT(MiArchPteIsValid(Pte) && MiArchPteFrame(Pte) == Frame);
+        }
         MiArchTlbInvalidate(VirtualAddress, 1, TRUE);
         return FALSE;
     }
@@ -47,9 +56,13 @@ MiTrimPage(
 
     UNREFERENCED_PARAMETER(TableFrame);
 
+    OldIrql = MiPfnLock(&System->Pfn, Frame);
+    Protection = MiSoftProtection(Entry->OriginalPte);
+    MiPfnUnlock(&System->Pfn, Frame, OldIrql);
+
     for (;;)
     {
-        MI_PTE Transition = MiSoftMake(MiSoftTransition, MiSoftProtection(Entry->OriginalPte), Frame);
+        MI_PTE Transition = MiSoftMake(MiSoftTransition, Protection, Frame);
 
         MI_ASSERT(MiArchPteIsValid(Pte) && MiArchPteFrame(Pte) == Frame);
         if (MiArchPteCompareExchange(Slot, Pte, Transition))

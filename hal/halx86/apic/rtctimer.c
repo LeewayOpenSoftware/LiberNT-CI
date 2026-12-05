@@ -42,10 +42,12 @@ static LONG HalpClockIpiTickOffset;
  */
 #define HALP_CLOCK_SOONEST          100
 #define HALP_CLOCK_DEADLINE_SLACK   500
+#define HALP_CLOCK_RECHECK          5000
 static ULONGLONG HalpClockDeadline;
 static ULONG HalpClockCount;
 static ULONG HalpClockCountTime;
 static ULONG HalpClockCountBase;
+static ULONG HalpClockPendingIncrement;
 
 BOOLEAN HalpApicTimerClock = FALSE;
 static ULONG64 HalpApicTimerFrequency;
@@ -199,6 +201,9 @@ HalpRestartApicTimerClock(ULONG Base, ULONG Time)
     HalpClockCount = (ULONG)min(max(Count, 1), MAXULONG);
     HalpClockCountTime = Time;
     HalpClockCountBase = Base;
+
+    /* What the timer is given is on record before it runs with it */
+    _WriteBarrier();
     ApicWrite(APIC_TICR, HalpClockCount);
 }
 
@@ -238,6 +243,9 @@ HalpNextClockTick(ULONGLONG Now)
     ULONGLONG Deadline = HalpClockDeadline, Delta;
     ULONG Target = HalpCurrentTimeIncrement;
 
+    /* The deadline is read as it stands, without a lock: it is only ever
+     * written on processor 0 with interrupts off, and only read there, by
+     * that writer and by the clock handler it keeps out. */
     if (Deadline == 0)
         return Target;
 
@@ -285,7 +293,7 @@ HalpAimClockTick(ULONGLONG Now, BOOLEAN BetweenTicks)
 {
     ULONG Target = HalpNextClockTick(Now);
     ULONG Irr = APIC_IRR + 0x10 * (APIC_CLOCK_VECTOR / 32);
-    ULONG Elapsed;
+    ULONG Elapsed, Previous;
 
     if (Target < HalpCurrentTimeIncrement)
     {
@@ -302,12 +310,26 @@ HalpAimClockTick(ULONGLONG Now, BOOLEAN BetweenTicks)
     if (BetweenTicks && (ApicRead(Irr) & (1UL << (APIC_CLOCK_VECTOR % 32))))
         return;
 
+    Previous = HalpClockCountBase + HalpClockCountTime;
+
     if (Target >= HalpCurrentTimeIncrement && !BetweenTicks)
         HalpRestartApicTimerClock(Elapsed, HalpCurrentTimeIncrement);
     else if (Target > Elapsed)
         HalpRestartApicTimerClock(Elapsed, Target - Elapsed);
     else
         HalpRestartApicTimerClock(Elapsed, HALP_CLOCK_SOONEST);
+
+    /*
+     * The count can run out between the look at the pending tick above and the
+     * write that replaced it. The tick then pending ended the count before
+     * this one, and has to report that count and not one that has only begun.
+     * A count too short to tell apart from one that ran out by itself is left.
+     */
+    if (BetweenTicks && HalpClockCountTime >= HALP_CLOCK_RECHECK &&
+        (ApicRead(Irr) & (1UL << (APIC_CLOCK_VECTOR % 32))))
+    {
+        HalpClockPendingIncrement = Previous;
+    }
 }
 
 VOID
@@ -482,6 +504,12 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
         /* The count that ran out says how long this tick took. The timer has
          * started it over, so nothing of the next tick is spent yet. */
         LastIncrement = HalpClockCountBase + HalpClockCountTime;
+        if (HalpClockPendingIncrement != 0)
+        {
+            /* This tick ended a count that was replaced just as it ran out */
+            LastIncrement = HalpClockPendingIncrement;
+            HalpClockPendingIncrement = 0;
+        }
         HalpClockCountBase = 0;
     }
 

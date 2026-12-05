@@ -588,12 +588,15 @@ SamValidateNormalUser(
 
     if (UserInfo->All.UserAccountControl & USER_ACCOUNT_DISABLED)
     {
-        /* R1: safe mode admits the disabled built-in Administrator
-         * only when no other enabled administrator exists, and never
-         * for a network or trusted-channel logon. */
+        /* R1: safe mode admits the disabled built-in Administrator only for an
+         * interactive console logon from a trusted logon process (winlogon holds
+         * SeTcb), never for a network or Service/Batch logon, and only when no
+         * other enabled administrator exists. */
         if (RelativeIds.Element[0] == DOMAIN_USER_RID_ADMIN &&
             !PwdData->IsNetwork &&
-            !PwdData->TrustedClient &&
+            PwdData->TrustedClient &&
+            (PwdData->SecurityLogonType == Interactive ||
+             PwdData->SecurityLogonType == Unlock) &&
             MsvpSafeModeRid500Recovery(ServerHandle, DomainHandle,
                                        (PSID)AccountDomainSid))
         {
@@ -745,8 +748,11 @@ SamValidateUser(
         {
             TRACE("SpecialAccount: LocalService\n");
 
+            /* Special accounts skip the password: only a SeTcb caller (the SCM) may obtain them */
             if (LogonType != Service)
                 return STATUS_LOGON_FAILURE;
+            if (LogonPwdData == NULL || !LogonPwdData->TrustedClient)
+                return STATUS_ACCESS_DENIED;
 
             *UserInfoPtr = RtlAllocateHeap(RtlGetProcessHeap(),
                                            HEAP_ZERO_MEMORY,
@@ -761,8 +767,11 @@ SamValidateUser(
         {
             TRACE("SpecialAccount: NetworkService\n");
 
+            /* Special accounts skip the password: only a SeTcb caller (the SCM) may obtain them */
             if (LogonType != Service)
                 return STATUS_LOGON_FAILURE;
+            if (LogonPwdData == NULL || !LogonPwdData->TrustedClient)
+                return STATUS_ACCESS_DENIED;
 
             *UserInfoPtr = RtlAllocateHeap(RtlGetProcessHeap(),
                                            HEAP_ZERO_MEMORY,

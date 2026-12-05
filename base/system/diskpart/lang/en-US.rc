@@ -218,14 +218,17 @@ STRINGTABLE
 BEGIN
     IDS_STATUS_YES "Yes"
     IDS_STATUS_NO "No"
-    IDS_STATUS_DISK_HEALTHY "Healthy"
-    IDS_STATUS_DISK_SICK "Sick"
-    IDS_STATUS_UNAVAILABLE "UNAVAILABLE"
     IDS_STATUS_ONLINE "Online"
     IDS_STATUS_OFFLINE "Offline"
-    IDS_STATUS_NO_MEDIA "No Media"
-    IDS_INFO_BOOT "Boot"
-    IDS_INFO_SYSTEM "System"
+    IDS_STATUS_VOLUME_HEALTHY "Healthy"
+    IDS_STATUS_VOLUME_FAILED "Failed"
+    IDS_STATUS_VOLUME_NO_MEDIA "No Media"
+    IDS_STATUS_VOLUME_REBUILD "Rebuild"
+    IDS_STATUS_VOLUME_UNUSABLE "Unusable"
+    IDS_INFO_VOLUME_BOOT "Boot"
+    IDS_INFO_VOLUME_SYSTEM "System"
+    IDS_INFO_VOLUME_HIDDEN "Hidden"
+    IDS_INFO_VOLUME_OFFLINE "Offline"
 END
 
 /* CMD Messages for commands */
@@ -318,6 +321,8 @@ STRINGTABLE
 BEGIN
     IDS_ERROR_MSG_NO_SCRIPT "Error opening script: %s\n"
     IDS_ERROR_MSG_BAD_ARG "Error processing argument: %s\n"
+    IDS_ERROR_NOT_SUPPORTED "\nVirtual Disk Service error:\nThe operation is not supported by the object.\n\n"
+    IDS_ERROR_ENCOUNTERED "\nDiskPart has encountered an error: %s\nSee the System Event Log for more information.\n\n"
     IDS_ERROR_INVALID_ARGS "Invalid arguments\n"
     IDS_ERROR_NO_MEDIUM "No medium in device.\n"
 END

@@ -21,6 +21,7 @@ set(WOW64_I386_MODULES ${COMPAT_RUNTIME_MODULES}
     olethk32
     stdole2.tlb
     stdole32.tlb
+    usrmgr
     winegstreamer
 )
 set(WOW64_I386_AUXILIARY_MODULES ${COMPAT_RUNTIME_AUXILIARY_MODULES} fusion fusion_1_1 fusion_2_0 iexplore msvcm80 msvcm90 msvcp80 msvcp90 msvcr80 msvcr90 npmshtml)
@@ -83,6 +84,7 @@ set(WOW64_I386_EXECUTABLES
     mspaint
     mstsc
     net
+    netplwiz_exe
     netsh
     netstat
     notepad
@@ -124,6 +126,7 @@ set(WOW64_I386_EXECUTABLES
 
 if(ENABLE_ROSTESTS)
     list(APPEND WOW64_I386_EXECUTABLES
+        kmtwow64
         user32_winetest
         win32u_apitest
         win32u_winetest)

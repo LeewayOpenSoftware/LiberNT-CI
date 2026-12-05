@@ -64,6 +64,9 @@ typedef struct _SECPKG_CLIENT_INFO
     HANDLE ClientToken;
 } SECPKG_CLIENT_INFO, *PSECPKG_CLIENT_INFO;
 
+/* Must match SECPKG_CLIENT_FLAG_WOW64 in sdk/include/psdk/ntsecpkg.h */
+#define SECPKG_CLIENT_FLAG_WOW64 0x01
+
 /* Must keep the ntsecpkg.h (Windows SDK) layout the packages are built with */
 C_ASSERT(FIELD_OFFSET(SECPKG_CLIENT_INFO, ImpersonationLevel) == 20);
 C_ASSERT(sizeof(SECPKG_CLIENT_INFO) == 24 + sizeof(HANDLE));
@@ -441,9 +444,12 @@ LsapAllocateClientBuffer(IN PLSA_CLIENT_REQUEST ClientRequest,
     LogonContext = (PLSAP_LOGON_CONTEXT)ClientRequest;
 
     Length = LengthRequired;
+    /* Keep WoW64 client buffers inside the 32-bit range. This kernel reads
+       ZeroBits N (1..21) as "top N bits of the low 32 zeroed" and rejects
+       32, so 1 is the widest usable constraint (below 2 GB). */
     return NtAllocateVirtualMemory(LogonContext->ClientProcessHandle,
                                    ClientBaseAddress,
-                                   0,
+                                   LogonContext->ClientWow64 ? 1 : 0,
                                    &Length,
                                    MEM_COMMIT,
                                    PAGE_READWRITE);
@@ -677,6 +683,12 @@ LsapGetClientInfo(
 
     ClientInfo->HasTcbPrivilege = (BOOLEAN)LsapIsTrustedClient(LogonContext->ClientProcessHandle);
 
+#ifdef __REACTOS__
+    /* Hand the connection's width verdict to the package (see ntsecpkg.h) */
+    if (LogonContext->ClientWow64)
+        ClientInfo->ClientFlags |= SECPKG_CLIENT_FLAG_WOW64;
+#endif
+
     /* The process token is the fallback; the request's own token wins */
     if (Call->Message != NULL)
         LsapQueryCaller(Call->Message, ClientInfo);
@@ -858,6 +870,19 @@ LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
 }
 
 
+/* 32-bit TOKEN_GROUPS wire layout for WoW64 clients (see wow64.c). */
+typedef struct _LSAP_SID_AND_ATTRIBUTES32
+{
+    ULONG Sid;
+    ULONG Attributes;
+} LSAP_SID_AND_ATTRIBUTES32, *PLSAP_SID_AND_ATTRIBUTES32;
+
+typedef struct _LSAP_TOKEN_GROUPS32
+{
+    ULONG GroupCount;
+    LSAP_SID_AND_ATTRIBUTES32 Groups[ANYSIZE_ARRAY];
+} LSAP_TOKEN_GROUPS32, *PLSAP_TOKEN_GROUPS32;
+
 static
 NTSTATUS
 LsapCopyLocalGroups(
@@ -875,6 +900,15 @@ LsapCopyLocalGroups(
     ULONG AllocatedSids = 0;
     ULONG i;
     NTSTATUS Status;
+    BOOLEAN Wow64 = LogonContext->ClientWow64;
+    PLSAP_TOKEN_GROUPS32 Groups32 = NULL;
+    ULONG Attributes;
+
+    /* The count comes from the client request; cap it on every path so the
+       size math below cannot wrap and the fill loop stays inside the
+       allocation. */
+    if (ClientGroupsCount > 1024)
+        return STATUS_INVALID_PARAMETER;
 
     LocalGroupsLength = sizeof(TOKEN_GROUPS) +
                         (ClientGroupsCount - ANYSIZE_ARRAY) * sizeof(SID_AND_ATTRIBUTES);
@@ -887,14 +921,44 @@ LsapCopyLocalGroups(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Status = NtReadVirtualMemory(LogonContext->ClientProcessHandle,
-                                 ClientGroups,
-                                 LocalGroups,
-                                 LocalGroupsLength,
-                                 NULL);
-    if (!NT_SUCCESS(Status))
-        goto done;
+    if (Wow64)
+    {
+        /* The client buffer holds a 32-bit TOKEN_GROUPS; read it raw and
+           convert the descriptors. Every SID pointer is a client address. */
+        ULONG WireLength = sizeof(LSAP_TOKEN_GROUPS32) +
+                           (ClientGroupsCount - ANYSIZE_ARRAY) * sizeof(LSAP_SID_AND_ATTRIBUTES32);
 
+        Groups32 = RtlAllocateHeap(RtlGetProcessHeap(),
+                                   HEAP_ZERO_MEMORY,
+                                   WireLength);
+        if (Groups32 == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto done;
+        }
+
+        Status = NtReadVirtualMemory(LogonContext->ClientProcessHandle,
+                                     ClientGroups,
+                                     Groups32,
+                                     WireLength,
+                                     NULL);
+        if (!NT_SUCCESS(Status))
+            goto done;
+    }
+    else
+    {
+        Status = NtReadVirtualMemory(LogonContext->ClientProcessHandle,
+                                     ClientGroups,
+                                     LocalGroups,
+                                     LocalGroupsLength,
+                                     NULL);
+        if (!NT_SUCCESS(Status))
+            goto done;
+    }
+
+    /* The in-buffer GroupCount is client-controlled; only the request count
+       matches what was read and what the fill loop below writes. */
+    LocalGroups->GroupCount = ClientGroupsCount;
 
     SidHeaderLength  = RtlLengthRequiredSid(0);
     SidHeader = RtlAllocateHeap(RtlGetProcessHeap(),
@@ -908,7 +972,16 @@ LsapCopyLocalGroups(
 
     for (i = 0; i < ClientGroupsCount; i++)
     {
-        SrcSid = LocalGroups->Groups[i].Sid;
+        if (Wow64)
+        {
+            SrcSid = UlongToPtr(Groups32->Groups[i].Sid);
+            Attributes = Groups32->Groups[i].Attributes;
+        }
+        else
+        {
+            SrcSid = LocalGroups->Groups[i].Sid;
+            Attributes = LocalGroups->Groups[i].Attributes;
+        }
 
         Status = NtReadVirtualMemory(LogonContext->ClientProcessHandle,
                                      SrcSid,
@@ -942,12 +1015,16 @@ LsapCopyLocalGroups(
         }
 
         LocalGroups->Groups[i].Sid = DstSid;
+        LocalGroups->Groups[i].Attributes = Attributes;
         AllocatedSids++;
     }
 
     *TokenGroups = LocalGroups;
 
 done:
+    if (Groups32 != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Groups32);
+
     if (SidHeader != NULL)
         RtlFreeHeap(RtlGetProcessHeap(), 0, SidHeader);
 
@@ -1167,6 +1244,142 @@ LsapAddDefaultGroups(
     {
         FIXME("TokenInformationType %d is not supported!\n", TokenInformationType);
         return STATUS_NOT_IMPLEMENTED;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+
+static
+NTSTATUS
+LsapAddLogonSessionSids(
+    IN PVOID TokenInformation,
+    IN LSA_TOKEN_INFORMATION_TYPE TokenInformationType,
+    IN SECURITY_LOGON_TYPE LogonType,
+    IN BOOLEAN TrustedCaller,
+    IN PLUID LogonId)
+{
+    /* Win11: mint the logon-session SID from the assigned LUID; add LOCAL
+       except for untrusted interactive/network LogonUser. Skip either when present. */
+    PLSA_TOKEN_INFORMATION_V1 TokenInfo1;
+    PTOKEN_GROUPS Groups;
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    SID_IDENTIFIER_AUTHORITY LocalAuthority = {SECURITY_LOCAL_SID_AUTHORITY};
+    PSID LogonSid = NULL;
+    PSID LocalSid = NULL;
+    BOOLEAN HaveLogonSid = FALSE;
+    BOOLEAN HaveLocalSid = FALSE;
+    BOOLEAN AddLocalSid;
+    ULONG Length;
+    ULONG Count;
+    ULONG i;
+    NTSTATUS Status;
+
+    if (TokenInformationType != LsaTokenInformationV1)
+        return STATUS_SUCCESS;
+
+    TokenInfo1 = (PLSA_TOKEN_INFORMATION_V1)TokenInformation;
+    if (TokenInfo1->Groups == NULL)
+        return STATUS_SUCCESS;
+
+    AddLocalSid = TrustedCaller ||
+                  (LogonType != Interactive &&
+                   LogonType != Network &&
+                   LogonType != NetworkCleartext);
+
+    Status = RtlAllocateAndInitializeSid(&NtAuthority,
+                                         SECURITY_LOGON_IDS_RID_COUNT,
+                                         SECURITY_LOGON_IDS_RID,
+                                         LogonId->HighPart,
+                                         LogonId->LowPart,
+                                         SECURITY_NULL_RID,
+                                         SECURITY_NULL_RID,
+                                         SECURITY_NULL_RID,
+                                         SECURITY_NULL_RID,
+                                         SECURITY_NULL_RID,
+                                         &LogonSid);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (AddLocalSid)
+    {
+        Status = RtlAllocateAndInitializeSid(&LocalAuthority,
+                                             1,
+                                             SECURITY_LOCAL_RID,
+                                             SECURITY_NULL_RID,
+                                             SECURITY_NULL_RID,
+                                             SECURITY_NULL_RID,
+                                             SECURITY_NULL_RID,
+                                             SECURITY_NULL_RID,
+                                             SECURITY_NULL_RID,
+                                             SECURITY_NULL_RID,
+                                             &LocalSid);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlFreeSid(LogonSid);
+            return Status;
+        }
+    }
+
+    for (i = 0; i < TokenInfo1->Groups->GroupCount; i++)
+    {
+        if (TokenInfo1->Groups->Groups[i].Attributes & SE_GROUP_LOGON_ID)
+            HaveLogonSid = TRUE;
+        else if (AddLocalSid && RtlEqualSid(TokenInfo1->Groups->Groups[i].Sid, LocalSid))
+            HaveLocalSid = TRUE;
+    }
+
+    Count = TokenInfo1->Groups->GroupCount +
+            (HaveLogonSid ? 0 : 1) + ((AddLocalSid && !HaveLocalSid) ? 1 : 0);
+    if (Count == TokenInfo1->Groups->GroupCount)
+    {
+        RtlFreeSid(LogonSid);
+        if (AddLocalSid)
+            RtlFreeSid(LocalSid);
+        return STATUS_SUCCESS;
+    }
+
+    Length = sizeof(TOKEN_GROUPS) + (Count - ANYSIZE_ARRAY) * sizeof(SID_AND_ATTRIBUTES);
+    Groups = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Length);
+    if (Groups == NULL)
+    {
+        RtlFreeSid(LogonSid);
+        if (AddLocalSid)
+            RtlFreeSid(LocalSid);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Groups->GroupCount = TokenInfo1->Groups->GroupCount;
+    for (i = 0; i < TokenInfo1->Groups->GroupCount; i++)
+    {
+        Groups->Groups[i].Sid = TokenInfo1->Groups->Groups[i].Sid;
+        Groups->Groups[i].Attributes = TokenInfo1->Groups->Groups[i].Attributes;
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, TokenInfo1->Groups);
+    TokenInfo1->Groups = Groups;
+
+    if (!HaveLogonSid)
+    {
+        Groups->Groups[Groups->GroupCount].Sid = LogonSid;
+        Groups->Groups[Groups->GroupCount].Attributes =
+            SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY |
+            SE_GROUP_LOGON_ID;
+        Groups->GroupCount++;
+    }
+    else
+        RtlFreeSid(LogonSid);
+
+    if (AddLocalSid)
+    {
+        if (!HaveLocalSid)
+        {
+            Groups->Groups[Groups->GroupCount].Sid = LocalSid;
+            Groups->Groups[Groups->GroupCount].Attributes =
+                SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY;
+            Groups->GroupCount++;
+        }
+        else
+            RtlFreeSid(LocalSid);
     }
 
     return STATUS_SUCCESS;
@@ -1831,12 +2044,135 @@ LsapSetPrivileges(
 
 
 #define LSAP_UAC_POLICY_KEY L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
+#define LSAP_SESSION_MANAGER_KEY L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Session Manager"
 
-/* An interactive logon of an Administrators member gets a filtered token when LUA
- * is on; the built-in Administrator only when the policy asks for it. */
+/* EnableLUA as this boot started (smss records it); a policy change waits for a restart, as on Windows */
+static
+ULONG
+LsapUacOnThisBoot(VOID)
+{
+    ULONG Value = LsapReadPolicyDword(LSAP_SESSION_MANAGER_KEY, L"EnableLUABoot", MAXULONG);
+
+    return Value != MAXULONG ? Value : LsapReadPolicyDword(LSAP_UAC_POLICY_KEY, L"EnableLUA", 1);
+}
+
+/* The one predicate behind High integrity, the split and TokenElevation: the kernel's
+ * answer on the unfiltered token (an enabled administrator-class group or an elevating
+ * privilege), so LSA and the kernel cannot drift apart. */
 static
 BOOLEAN
-LsapShouldSplitToken(
+LsapTokenIsElevated(
+    _In_ HANDLE TokenHandle)
+{
+    TOKEN_ELEVATION Elevation = {0};
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenElevation,
+                                     &Elevation,
+                                     sizeof(Elevation),
+                                     &Length);
+    return NT_SUCCESS(Status) && Elevation.TokenIsElevated != 0;
+}
+
+/* The privileges that elevate an account on their own. Windows counts them for a logon
+ * that is split and for a service logon, not for an unsplit interactive, batch or network
+ * one; the LSA, which knows the type and the policy, decides and marks the token. */
+static
+BOOLEAN
+LsapHoldsElevatingPrivilege(
+    _In_opt_ PTOKEN_PRIVILEGES Privileges)
+{
+    ULONG i;
+
+    if (Privileges == NULL)
+        return FALSE;
+    for (i = 0; i < Privileges->PrivilegeCount; i++)
+    {
+        if (Privileges->Privileges[i].Luid.HighPart != 0)
+            continue;
+        switch (Privileges->Privileges[i].Luid.LowPart)
+        {
+            case SE_CREATE_TOKEN_PRIVILEGE:
+            case SE_TCB_PRIVILEGE:
+            case SE_TAKE_OWNERSHIP_PRIVILEGE:
+            case SE_BACKUP_PRIVILEGE:
+            case SE_RESTORE_PRIVILEGE:
+            case SE_DEBUG_PRIVILEGE:
+            case SE_IMPERSONATE_PRIVILEGE:
+            case SE_RELABEL_PRIVILEGE:
+            case SE_LOAD_DRIVER_PRIVILEGE:
+                return TRUE;
+            default:
+                break;
+        }
+    }
+    return FALSE;
+}
+
+/* What TokenElevation reports besides the administrator-class groups: the LSA's verdict */
+static
+NTSTATUS
+LsapMarkElevatedLogon(
+    _In_ HANDLE TokenHandle)
+{
+    ULONG ElevatedLogon = 1;
+
+    return NtSetInformationToken(TokenHandle, TokenOrosiElevatedLogon, &ElevatedLogon, sizeof(ElevatedLogon));
+}
+
+/* An elevated account runs at High, as Windows labels it: raise the token already
+ * created and the label in TokenInfo1, which the full half of a pair is created from. */
+static
+NTSTATUS
+LsapRaiseIntegrityToHigh(
+    _In_ HANDLE TokenHandle,
+    _In_ PLSA_TOKEN_INFORMATION_V1 TokenInfo1)
+{
+    static SID_IDENTIFIER_AUTHORITY MandatoryAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    TOKEN_MANDATORY_LABEL Label;
+    PSID HighSid = NULL;
+    ULONG i;
+    NTSTATUS Status;
+
+    Status = RtlAllocateAndInitializeSid(&MandatoryAuthority,
+                                         1,
+                                         SECURITY_MANDATORY_HIGH_RID,
+                                         0, 0, 0, 0, 0, 0, 0,
+                                         &HighSid);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Label.Label.Sid = HighSid;
+    Label.Label.Attributes = SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED;
+    Status = NtSetInformationToken(TokenHandle, TokenIntegrityLevel, &Label, sizeof(Label));
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeSid(HighSid);
+        /* no label at all: integrity labels are disabled on this system */
+        return (Status == STATUS_NOT_FOUND) ? STATUS_SUCCESS : Status;
+    }
+
+    for (i = 0; TokenInfo1->Groups != NULL && i < TokenInfo1->Groups->GroupCount; i++)
+    {
+        if (TokenInfo1->Groups->Groups[i].Attributes & SE_GROUP_INTEGRITY)
+        {
+            RtlFreeSid(TokenInfo1->Groups->Groups[i].Sid);
+            TokenInfo1->Groups->Groups[i].Sid = HighSid;
+            return STATUS_SUCCESS;
+        }
+    }
+
+    RtlFreeSid(HighSid);
+    return STATUS_SUCCESS;
+}
+
+/* An interactive logon of an elevated account gets a filtered token when LUA is on;
+ * the built-in Administrator only when the policy asks for it. */
+static
+BOOLEAN
+LsapIsSplitLogon(
     _In_ SECURITY_LOGON_TYPE LogonType,
     _In_ PLSA_TOKEN_INFORMATION_V1 TokenInfo1)
 {
@@ -1851,10 +2187,11 @@ LsapShouldSplitToken(
         return FALSE;
     }
 
-    if (LsapReadPolicyDword(LSAP_UAC_POLICY_KEY, L"EnableLUA", 0) == 0)
+    if (LsapUacOnThisBoot() == 0)
         return FALSE;
 
-    if (LsapGetIntegrityRid(TokenInfo1) != SECURITY_MANDATORY_HIGH_RID)
+    /* the system accounts are never split, whatever they hold */
+    if (LsapGetIntegrityRid(TokenInfo1) == SECURITY_MANDATORY_SYSTEM_RID)
         return FALSE;
 
     Count = *RtlSubAuthorityCountSid(UserSid);
@@ -1866,6 +2203,35 @@ LsapShouldSplitToken(
     }
 
     return TRUE;
+}
+
+/* UAC virtualization is offered to an interactive logon that runs limited (a split
+ * administrator's filtered half or a standard user) while both policies are on. */
+static
+BOOLEAN
+LsapIsVirtualizationEligible(
+    _In_ SECURITY_LOGON_TYPE LogonType,
+    _In_ PLSA_TOKEN_INFORMATION_V1 TokenInfo1,
+    _In_ BOOLEAN SplitLogon,
+    _In_ BOOLEAN Elevated)
+{
+    if (LogonType != Interactive &&
+        LogonType != RemoteInteractive &&
+        LogonType != CachedInteractive &&
+        LogonType != Unlock)
+    {
+        return FALSE;
+    }
+
+    /* an elevated logon left unsplit (the built-in Administrator) runs with its full token */
+    if (Elevated && !SplitLogon)
+        return FALSE;
+
+    if (LsapGetIntegrityRid(TokenInfo1) >= SECURITY_MANDATORY_HIGH_RID && !SplitLogon)
+        return FALSE;
+
+    return LsapUacOnThisBoot() != 0 &&
+           LsapReadPolicyDword(LSAP_UAC_POLICY_KEY, L"EnableVirtualization", 1) != 0;
 }
 
 /* The filtered token must not inherit a default DACL that rests on Administrators,
@@ -1922,6 +2288,25 @@ LsapSetLimitedDefaultDacl(
     return Status;
 }
 
+/* Record the caller's logon session as the token origin, so a caller in that session may
+   impersonate the token without SeImpersonatePrivilege (Windows LsaLogonUser does the same). */
+static
+VOID
+LsapSetTokenOrigin(
+    _In_ HANDLE TokenHandle,
+    _In_ PLUID OriginLogonId)
+{
+    TOKEN_ORIGIN Origin;
+    NTSTATUS Status;
+
+    if (OriginLogonId->LowPart == 0 && OriginLogonId->HighPart == 0)
+        return;
+    Origin.OriginatingLogonSession = *OriginLogonId;
+    Status = NtSetInformationToken(TokenHandle, TokenOrigin, &Origin, sizeof(Origin));
+    if (!NT_SUCCESS(Status))
+        ERR("Setting the token origin failed (Status 0x%08lx)\n", Status);
+}
+
 /* Builds the UAC pair of a logon: the filtered token takes the full one's place in
  * the logon session, the elevated token gets a logon session of its own and is
  * reachable only through the link. LSA keeps no handle on it afterwards. */
@@ -1931,7 +2316,8 @@ LsapCreateLinkedTokens(
     _Inout_ PHANDLE TokenHandle,
     _Out_ PLUID ElevatedLogonId,
     _In_ PLSA_TOKEN_INFORMATION_V1 TokenInfo1,
-    _In_ PTOKEN_SOURCE TokenSource)
+    _In_ PTOKEN_SOURCE TokenSource,
+    _In_ PLUID OriginLogonId)
 {
     TOKEN_PRIVILEGES NoPrivileges = {0};
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -2003,6 +2389,16 @@ LsapCreateLinkedTokens(
         goto done;
     }
 
+    LsapSetTokenOrigin(ElevatedToken, OriginLogonId);
+
+    /* a pair exists only for a logon judged elevated: the full half reports it */
+    Status = LsapMarkElevatedLogon(ElevatedToken);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Marking the elevated half failed (Status 0x%08lx)\n", Status);
+        goto done;
+    }
+
     Linked.LinkedToken = ElevatedToken;
     Status = NtSetInformationToken(LimitedToken, TokenLinkedToken, &Linked, sizeof(Linked));
     if (!NT_SUCCESS(Status))
@@ -2030,6 +2426,91 @@ done:
 }
 
 
+/* The logon fails closed when the elevation split cannot be built; this leaves the
+   event the owner reads afterwards. It runs on a worker so a stuck event log
+   service cannot hold up the logon that is already failing. */
+typedef struct _LSAP_UAC_EVENT
+{
+    WCHAR Text[320];
+} LSAP_UAC_EVENT, *PLSAP_UAC_EVENT;
+
+static DWORD WINAPI
+LsapReportUacFailureThread(
+    _In_ PVOID Context)
+{
+    PLSAP_UAC_EVENT Event = Context;
+    PCWSTR Strings[1] = { Event->Text };
+    HANDLE Source;
+
+    Source = RegisterEventSourceW(NULL, L"LsaSrv");
+    if (Source != NULL)
+    {
+        /* Event 6200: the UAC token split failed and the logon was denied. */
+        ReportEventW(Source, EVENTLOG_ERROR_TYPE, 0, 6200, NULL, 1, 0, Strings, NULL);
+        DeregisterEventSource(Source);
+    }
+    else
+    {
+        ERR("LsaSrv event source unavailable (%lu)\n", GetLastError());
+    }
+
+    LsapFreeHeap(Event);
+    return 0;
+}
+
+/* One event per stage per minute; the next one reports how many were held back. */
+#define LSAP_UAC_EVENT_STAGES       3
+#define LSAP_UAC_EVENT_INTERVAL_MS  60000
+
+static volatile LONG LsapUacEventLastTick[LSAP_UAC_EVENT_STAGES];
+static volatile LONG LsapUacEventHeld[LSAP_UAC_EVENT_STAGES];
+
+static VOID
+LsapReportUacFailure(
+    _In_ ULONG StageIndex,
+    _In_ PCWSTR Stage,
+    _In_ NTSTATUS Status,
+    _In_opt_ PUNICODE_STRING AccountName,
+    _In_ SECURITY_LOGON_TYPE LogonType)
+{
+    PLSAP_UAC_EVENT Event;
+    WCHAR Name[64] = L"-";
+    LONG Now = (LONG)GetTickCount();
+    LONG Last = LsapUacEventLastTick[StageIndex];
+    LONG Held;
+
+    if (Last != 0 && (ULONG)(Now - Last) < LSAP_UAC_EVENT_INTERVAL_MS)
+    {
+        InterlockedIncrement(&LsapUacEventHeld[StageIndex]);
+        return;
+    }
+    InterlockedExchange(&LsapUacEventLastTick[StageIndex], Now ? Now : 1);
+
+    Event = LsapAllocateHeap(sizeof(*Event));
+    if (Event == NULL)
+        return;
+
+    if (AccountName != NULL && AccountName->Buffer != NULL && AccountName->Length != 0)
+    {
+        ULONG Chars = min(AccountName->Length / sizeof(WCHAR), RTL_NUMBER_OF(Name) - 1);
+
+        RtlCopyMemory(Name, AccountName->Buffer, Chars * sizeof(WCHAR));
+        Name[Chars] = UNICODE_NULL;
+    }
+
+    Held = InterlockedExchange(&LsapUacEventHeld[StageIndex], 0);
+    swprintf(Event->Text, RTL_NUMBER_OF(Event->Text),
+             L"The logon was denied because the elevation token split failed (%ls). "
+             L"Account: %ls. Logon type: %lu. Status: 0x%08lX. "
+             L"The user was not given a full token. Set EnableLUA to 0 to recover. "
+             L"Similar failures held back in the last minute: %ld.",
+             Stage, Name, (ULONG)LogonType, (ULONG)Status, Held);
+
+    if (!QueueUserWorkItem(LsapReportUacFailureThread, Event, WT_EXECUTELONGFUNCTION))
+        LsapFreeHeap(Event);
+}
+
+
 NTSTATUS
 LsapLogonUser(PLSA_API_MSG RequestMsg,
               PLSAP_LOGON_CONTEXT LogonContext)
@@ -2052,10 +2533,14 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     ULONG PackageId;
     SECURITY_LOGON_TYPE LogonType;
     LUID ElevatedLogonId = {0, 0};
+    LUID OriginLogonId = {0, 0};
+    BOOLEAN SplitLogon = FALSE, Elevated = FALSE;
     NTSTATUS Status;
 
     PUNICODE_STRING UserName = NULL;
     PUNICODE_STRING LogonDomainName = NULL;
+    UNICODE_STRING Wow64UserName;
+    UNICODE_STRING Wow64DomainName;
     PROCESS_SESSION_INFORMATION ClientSession;
 //    UNICODE_STRING LogonServer;
 
@@ -2101,6 +2586,16 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
 
     if (RequestMsg->LogonUser.Request.LocalGroupsCount > 0)
     {
+        /* Only a TCB holder may choose the groups of a new token - via a
+           trusted connection or the client process privilege; for anyone
+           else this would be a privilege escalation. */
+        if (!LogonContext->TrustedCaller &&
+            !LsapIsTrustedClient(LogonContext->ClientProcessHandle))
+        {
+            Status = STATUS_PRIVILEGE_NOT_HELD;
+            goto done;
+        }
+
         Status = LsapCopyLocalGroups(LogonContext,
                                      RequestMsg->LogonUser.Request.LocalGroups,
                                      RequestMsg->LogonUser.Request.LocalGroupsCount,
@@ -2198,6 +2693,18 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     if (!NT_SUCCESS(Status))
     {
         ERR("LsapAddDefaultGroups() failed (Status 0x%08lx)\n", Status);
+        goto done;
+    }
+
+    Status = LsapAddLogonSessionSids(TokenInformation,
+                                     TokenInformationType,
+                                     LogonType,
+                                     (BOOLEAN)(LogonContext->TrustedCaller ||
+                                               LsapIsTrustedClient(LogonContext->ClientProcessHandle)),
+                                     &RequestMsg->LogonUser.Reply.LogonId);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("LsapAddLogonSessionSids() failed (Status 0x%08lx)\n", Status);
         goto done;
     }
 
@@ -2339,18 +2846,93 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         goto done;
     }
 
-    /* An administrator's interactive logon runs filtered; the elevated token stays linked */
-    if (TokenInformationType == LsaTokenInformationV1 &&
-        LsapShouldSplitToken(LogonType, TokenInfo1))
+    /* The origin is the caller's effective logon session (its thread token when it
+       impersonates, as on Windows); the filtered half inherits it */
+    {
+        HANDLE ClientToken;
+        TOKEN_STATISTICS ClientStats;
+        SECPKG_CLIENT_INFO Caller;
+        ULONG StatsLength;
+
+        RtlZeroMemory(&Caller, sizeof(Caller));
+        if (NT_SUCCESS(NtOpenProcessToken(LogonContext->ClientProcessHandle, TOKEN_QUERY, &ClientToken)))
+        {
+            if (NT_SUCCESS(NtQueryInformationToken(ClientToken, TokenStatistics, &ClientStats,
+                                                   sizeof(ClientStats), &StatsLength)))
+                Caller.LogonId = ClientStats.AuthenticationId;
+            NtClose(ClientToken);
+        }
+        LsapQueryCaller(&RequestMsg->h, &Caller);
+        OriginLogonId = Caller.LogonId;
+        LsapSetTokenOrigin(TokenHandle, &OriginLogonId);
+    }
+
+    /* An administrator-class group elevates the logon whatever the policy says. A privilege
+       alone elevates a logon that is split for it and a service logon (Windows answers 1 for
+       a service account holding only SeImpersonate, at both policies), not an unsplit
+       interactive, batch or network logon, which Windows leaves at Medium. The kernel
+       answers for the groups here (nothing is marked yet, so TokenElevation is the group
+       half); the LSA adds the privilege half and marks the token with its verdict. */
+    if (TokenInformationType == LsaTokenInformationV1)
+    {
+        SplitLogon = LsapIsSplitLogon(LogonType, TokenInfo1);
+        Elevated = LsapTokenIsElevated(TokenHandle) ||
+                   ((SplitLogon || LogonType == Service) &&
+                    LsapHoldsElevatingPrivilege(TokenInfo1->Privileges));
+        if (Elevated)
+        {
+            Status = LsapMarkElevatedLogon(TokenHandle);
+            if (!NT_SUCCESS(Status))
+            {
+                ERR("Marking the logon elevated failed (Status 0x%08lx)\n", Status);
+                LsapReportUacFailure(0, L"marking the logon elevated", Status, AccountName, LogonType);
+                goto done;
+            }
+        }
+    }
+
+    /* An account elevated by something other than Administrators got the Medium label
+       from the group list; it runs at High like every elevated account, and the full
+       half of a pair below is created from that label */
+    if (Elevated &&
+        LsapGetIntegrityRid(TokenInfo1) < SECURITY_MANDATORY_HIGH_RID)
+    {
+        Status = LsapRaiseIntegrityToHigh(TokenHandle, TokenInfo1);
+        if (!NT_SUCCESS(Status))
+        {
+            ERR("Raising an elevated account to High integrity failed (Status 0x%08lx)\n", Status);
+            LsapReportUacFailure(1, L"raising integrity", Status, AccountName, LogonType);
+            goto done;
+        }
+    }
+
+    /* An elevated account's interactive logon runs filtered; the elevated token stays linked */
+    if (SplitLogon && Elevated)
     {
         Status = LsapCreateLinkedTokens(&TokenHandle,
                                         &ElevatedLogonId,
                                         TokenInfo1,
-                                        &RequestMsg->LogonUser.Request.SourceContext);
+                                        &RequestMsg->LogonUser.Request.SourceContext,
+                                        &OriginLogonId);
         if (!NT_SUCCESS(Status))
         {
             ERR("LsapCreateLinkedTokens failed (Status 0x%08lx)\n", Status);
+            LsapReportUacFailure(2, L"linking the tokens", Status, AccountName, LogonType);
             goto done;
+        }
+    }
+
+    if (TokenInformationType == LsaTokenInformationV1 &&
+        LsapIsVirtualizationEligible(LogonType, TokenInfo1, SplitLogon, Elevated))
+    {
+        ULONG Allowed = TRUE;
+
+        Status = NtSetInformationToken(TokenHandle, TokenVirtualizationAllowed, &Allowed, sizeof(Allowed));
+        if (!NT_SUCCESS(Status))
+        {
+            ERR("Allowing UAC virtualization failed (Status 0x%08lx)\n", Status);
+            /* virtualization is a compatibility feature: never fail the logon over it */
+            Status = STATUS_SUCCESS;
         }
     }
 
@@ -2359,8 +2941,38 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         LogonType == Service ||
         LogonType == Unlock)
     {
-        UserName = &((PMSV1_0_INTERACTIVE_LOGON)LocalAuthInfo)->UserName;
-        LogonDomainName = &((PMSV1_0_INTERACTIVE_LOGON)LocalAuthInfo)->LogonDomainName;
+        if (LogonContext->ClientWow64)
+        {
+            /* LocalAuthInfo holds the 32-bit submit layout; convert the
+               descriptors against the client's original buffer address. */
+            PLSA_MSV1_0_INTERACTIVE_LOGON32 Info32 = (PLSA_MSV1_0_INTERACTIVE_LOGON32)LocalAuthInfo;
+            ULONG Base32 = (ULONG)(ULONG_PTR)RequestMsg->LogonUser.Request.AuthenticationInformation;
+            ULONG AuthSize = RequestMsg->LogonUser.Request.AuthenticationInformationLength;
+
+            if (AuthSize < sizeof(*Info32))
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                goto done;
+            }
+
+            Status = LsapWow64ConvertString32(&Info32->UserName, Base32, LocalAuthInfo, AuthSize,
+                                              &Wow64UserName);
+            if (!NT_SUCCESS(Status))
+                goto done;
+
+            Status = LsapWow64ConvertString32(&Info32->LogonDomainName, Base32, LocalAuthInfo, AuthSize,
+                                              &Wow64DomainName);
+            if (!NT_SUCCESS(Status))
+                goto done;
+
+            UserName = &Wow64UserName;
+            LogonDomainName = &Wow64DomainName;
+        }
+        else
+        {
+            UserName = &((PMSV1_0_INTERACTIVE_LOGON)LocalAuthInfo)->UserName;
+            LogonDomainName = &((PMSV1_0_INTERACTIVE_LOGON)LocalAuthInfo)->LogonDomainName;
+        }
     }
     else
     {

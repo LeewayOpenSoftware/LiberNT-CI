@@ -72,6 +72,11 @@ extern POBJECT_TYPE NTSYSAPI ExTimerType;
 extern ULONG NTSYSAPI NtBuildNumber;
 
 //
+// Exported NT Safe Boot Mode
+//
+extern ULONG NTSYSAPI InitSafeBootMode;
+
+//
 // Invalid Handle Value Constant
 //
 #define INVALID_HANDLE_VALUE                (HANDLE)-1
@@ -921,6 +926,9 @@ typedef struct _MUTANT_OWNER_INFORMATION
 //
 // Information Structures for NtQueryAtom
 //
+#define ATOM_FLAG_NONE                          0x00000000
+#define ATOM_FLAG_GLOBAL                        0x00000002
+
 typedef struct _ATOM_BASIC_INFORMATION
 {
     USHORT UsageCount;

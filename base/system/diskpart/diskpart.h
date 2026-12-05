@@ -70,6 +70,8 @@
 #undef EXIT_SUCCESS
 #undef EXIT_FAILURE
 
+/* Process exit codes (Microsoft's documented DiskPart codes). A command returns EXIT_CMD_ARG when the user's arguments
+   or selection are wrong and EXIT_SERVICE when the system refused or failed the operation; a /s script stops there. */
 typedef enum _EXIT_CODE
 {
     EXIT_SUCCESS = 0,
@@ -113,6 +115,15 @@ typedef enum _VOLUME_TYPE
     VOLUME_TYPE_REMOVABLE,
     VOLUME_TYPE_UNKNOWN
 } VOLUME_TYPE, *PVOLUME_TYPE;
+
+typedef enum _VOLUME_STATUS
+{
+    VOLUME_STATUS_HEALTHY,
+    VOLUME_STATUS_FAILED,
+    VOLUME_STATUS_NO_MEDIA,
+    VOLUME_STATUS_REBUILD,
+    VOLUME_STATUS_UNUSABLE
+} VOLUME_STATUS, *PVOLUME_STATUS;
 
 typedef struct _MBR_PARTITION_DATA
 {
@@ -258,6 +269,7 @@ typedef struct _VOLENTRY
 
     BOOL IsSystem;
     BOOL IsBoot;
+    VOLUME_STATUS VolumeStatus;
 
     PVOLUME_DISK_EXTENTS pExtents;
 
@@ -538,6 +550,13 @@ merge_main(
     _In_ PWSTR *argv);
 
 /* misc.c */
+EXIT_CODE
+ReportNotSupported(VOID);
+
+EXIT_CODE
+ReportNtError(
+    _In_ NTSTATUS Status);
+
 BOOL
 IsDecString(
     _In_ PWSTR pszDecString);
@@ -545,6 +564,10 @@ IsDecString(
 BOOL
 IsHexString(
     _In_ PWSTR pszHexString);
+
+WCHAR
+IsDriveLetter(
+    _In_ PWSTR pszString);
 
 BOOL
 HasPrefix(
@@ -590,15 +613,15 @@ PrintBusType(
     _In_ STORAGE_BUS_TYPE Bustype);
 
 /* mountmgr.h */
-BOOL
+NTSTATUS
 GetAutomountState(
     _Out_ PBOOL State);
 
-BOOL
+NTSTATUS
 SetAutomountState(
     _In_ BOOL bEnable);
 
-BOOL
+NTSTATUS
 ScrubAutomount(VOID);
 
 BOOL
@@ -656,6 +679,10 @@ CreateVolumeList(VOID);
 
 VOID
 DestroyVolumeList(VOID);
+
+VOID
+UpdateVolumeInfo(
+    _In_ PVOLENTRY VolumeEntry);
 
 VOID
 ScanForUnpartitionedMbrDiskSpace(

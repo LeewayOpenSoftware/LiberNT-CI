@@ -505,62 +505,31 @@ static const LOCALE_ENTRY RtlpLocaleTable[] =
 // This table will be sorted by LCID at runtime
 static USHORT RtlpLocaleIndexTable[_ARRAYSIZE(RtlpLocaleTable)];
 
-typedef struct _SORT_ENTRY
-{
-    LCID Lcid;
-    USHORT Index;
-} SORT_ENTRY, *PSORT_ENTRY;
-
-// Callback function for qsort to sort the SORT_ENTRY table by LCID
-static int __cdecl LcidSortEntryCompare(const void* a, const void* b)
-{
-    PSORT_ENTRY SortEntryA = (PSORT_ENTRY)a;
-    PSORT_ENTRY SortEntryB = (PSORT_ENTRY)b;
-    return SortEntryA->Lcid - SortEntryB->Lcid;
-}
-
-//
-// Creates a temporary table, that maps the LCIDs to the index in the
-// alphabetical table. This table is then sorted by LCID and the indices
-// are used to create the final table.
-//
+/**
+ * @brief
+ * Initializes the locale index table, that maps the LCIDs to their
+ * indexes in the alphabetical table, and is sorted by LCID.
+ **/
 NTSTATUS
 NTAPI
 RtlpInitializeLocaleTable(VOID)
 {
-    PSORT_ENTRY SortTable;
-    SIZE_T SortTableSize;
-
     NtQueryDefaultLocale(TRUE, &RtlpUserDefaultLcid);
     NtQueryDefaultLocale(FALSE, &RtlpSystemDefaultLcid);
 
-    SortTableSize = sizeof(SortTable[0]) * ARRAYSIZE(RtlpLocaleTable);
-    SortTable = RtlAllocateHeap(RtlGetProcessHeap(), 0, SortTableSize);
-    if (SortTable == NULL)
-    {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    /* Copy the LCIDs and the index */
     for (USHORT i = 0; i < ARRAYSIZE(RtlpLocaleTable); i++)
     {
-        SortTable[i].Lcid = RtlpLocaleTable[i].Lcid;
-        SortTable[i].Index = i;
+        LCID Lcid = RtlpLocaleTable[i].Lcid;
+        USHORT j = i;
+
+        while ((j > 0) && (RtlpLocaleTable[RtlpLocaleIndexTable[j - 1]].Lcid > Lcid))
+        {
+            RtlpLocaleIndexTable[j] = RtlpLocaleIndexTable[j - 1];
+            j--;
+        }
+
+        RtlpLocaleIndexTable[j] = i;
     }
-
-    /* Sort the table by LCID */
-    qsort(SortTable,
-          ARRAYSIZE(RtlpLocaleTable),
-          sizeof(SortTable[0]),
-          LcidSortEntryCompare);
-
-    /* Copy the sorted indices to the global table */
-    for (USHORT i = 0; i < ARRAYSIZE(RtlpLocaleTable); i++)
-    {
-        RtlpLocaleIndexTable[i] = SortTable[i].Index;
-    }
-
-    RtlFreeHeap(RtlGetProcessHeap(), 0, SortTable);
 
     return STATUS_SUCCESS;
 }
@@ -960,6 +929,16 @@ RtlIsValidLocaleName(
                                                    Flags & RTL_LOCALE_ALLOW_NEUTRAL_NAMES));
 }
 
+/*
+ * @implemented
+ *
+ * Writes LcidValue in Base (0 means 10; 2, 8, 10 and 16 are accepted;
+ * upper-case hex digits), left-padded with zeros to Padding characters.
+ * Size is in WCHARs and counts the terminating NUL. Measured on Windows 11
+ * 26100: a Size of 512 or more, or digits that do not fit, give
+ * STATUS_BUFFER_OVERFLOW with the buffer untouched; padding that does not fit
+ * is truncated to Size - 1 characters and gives STATUS_UNSUCCESSFUL.
+ */
 NTSTATUS
 NTAPI
 RtlConvertLCIDToString(
@@ -969,6 +948,34 @@ RtlConvertLCIDToString(
     _Out_writes_(Size) PWSTR pResultBuf,
     _In_ ULONG Size)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    static const WCHAR DigitChars[] = L"0123456789ABCDEF";
+    WCHAR Digits[32];
+    ULONG Count = 0, Total, Index, Value = LcidValue;
+
+    if (Size >= 512)
+        return STATUS_BUFFER_OVERFLOW;
+    if (Base == 0)
+        Base = 10;
+    if (Base != 2 && Base != 8 && Base != 10 && Base != 16)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Digits, least significant first */
+    do
+    {
+        Digits[Count++] = DigitChars[Value % Base];
+        Value /= Base;
+    } while (Value);
+
+    if (Count >= Size)
+        return STATUS_BUFFER_OVERFLOW;
+
+    Total = (Padding > Count) ? Padding : Count;
+    for (Index = 0; Index < Total && Index < Size - 1; Index++)
+    {
+        pResultBuf[Index] = (Index < Total - Count) ? L'0'
+                                                    : Digits[Total - 1 - Index];
+    }
+    pResultBuf[Index] = UNICODE_NULL;
+
+    return (Total < Size) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }

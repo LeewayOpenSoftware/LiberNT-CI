@@ -18,8 +18,8 @@
 @ stdcall AddVectoredExceptionHandler(long ptr) ntdll.RtlAddVectoredExceptionHandler
 @ stdcall -version=0x600+ AdjustCalendarDate(ptr long long)
 @ stdcall AllocConsole() kernelbase.AllocConsole
-@ stdcall AllocateUserPhysicalPages(long ptr ptr)
-@ stdcall -version=0x600+ AllocateUserPhysicalPagesNuma(ptr ptr ptr long)
+@ stdcall AllocateUserPhysicalPages(ptr ptr ptr) kernelbase.AllocateUserPhysicalPages
+@ stdcall -version=0x600+ AllocateUserPhysicalPagesNuma(ptr ptr ptr long) kernelbase.AllocateUserPhysicalPagesNuma
 @ stdcall -version=0x602+ AppXFreeMemory(ptr) kernelbase.AppXFreeMemory
 @ stdcall -version=0x602+ AppXGetPackageSid(wstr ptr) kernelbase.AppXGetPackageSid
 @ stdcall -version=0x600+ ApplicationRecoveryFinished(long)
@@ -66,7 +66,7 @@
 @ stdcall CancelDeviceWakeupRequest(long)
 @ stdcall CancelIo(long)
 @ stdcall -version=0x600+ CancelIoEx(ptr ptr)
-@ stdcall -version=0x600+ CancelSynchronousIo(ptr) kernelbase.CancelSynchronousIo
+@ stdcall -version=0x600+ CancelSynchronousIo(long) kernelbase.CancelSynchronousIo
 @ stdcall -version=0x600+ CancelThreadpoolIo(ptr) ntdll.TpCancelAsyncIoOperation
 @ stdcall CancelTimerQueueTimer(long long)
 @ stdcall CancelWaitableTimer(long)
@@ -76,7 +76,7 @@
 @ stub -version=0x600+ CheckForReadOnlyResource
 @ stdcall CheckNameLegalDOS8Dot3A(str str long long long)
 @ stdcall CheckNameLegalDOS8Dot3W(wstr str long long long)
-@ stdcall CheckRemoteDebuggerPresent(long ptr)
+@ stdcall CheckRemoteDebuggerPresent(long ptr) kernelbase.CheckRemoteDebuggerPresent
 @ stdcall -version=0x602+ CheckTokenCapability(ptr ptr ptr) kernelbase.CheckTokenCapability
 @ stdcall ClearCommBreak(long)
 @ stdcall ClearCommError(long ptr ptr)
@@ -97,16 +97,16 @@
 @ stdcall CommConfigDialogA(str long ptr)
 @ stdcall CommConfigDialogW(wstr long ptr)
 @ stdcall -stub -version=0x600+ CompareCalendarDates(ptr ptr ptr)
-@ stdcall CompareFileTime(ptr ptr)
+@ stdcall CompareFileTime(ptr ptr) kernelbase.CompareFileTime
 @ stdcall -version=0xA00+ CompareObjectHandles(ptr ptr)
 @ stdcall CompareStringA(long long str long str long) kernelbase.CompareStringA
-@ stdcall -version=0x600+ CompareStringEx(wstr long wstr long wstr long ptr ptr ptr) kernelbase.CompareStringEx
+@ stdcall -version=0x600+ CompareStringEx(wstr long wstr long wstr long ptr ptr long) kernelbase.CompareStringEx
 @ stdcall -version=0x600+ CompareStringOrdinal(wstr long wstr long long)
 @ stdcall CompareStringW(long long wstr long wstr long) kernelbase.CompareStringW
 @ stdcall ConnectNamedPipe(long ptr)
 @ stdcall -version=0x502-0x600 -arch=win64 ConsoleIMERoutine(ptr) kernelbase.ConsoleIMERoutine
 @ stdcall ConsoleMenuControl(long long long) kernelbase.ConsoleMenuControl
-@ stdcall ContinueDebugEvent(long long long)
+@ stdcall ContinueDebugEvent(long long long) kernelbase.ContinueDebugEvent
 @ stdcall -version=0x600+ ConvertCalDateTimeToSystemTime(ptr ptr)
 @ stdcall ConvertDefaultLocale(long)
 @ stdcall ConvertFiberToThread()
@@ -173,6 +173,7 @@
 @ stdcall CreateProcessA(str str ptr ptr long long ptr str ptr ptr)
 @ stdcall CreateProcessInternalA(ptr str str ptr ptr long long ptr str ptr ptr long)
 @ stdcall CreateProcessInternalW(ptr wstr wstr ptr ptr long long ptr wstr ptr ptr long)
+@ stdcall BaseCreateProcessFromImageHandleW(ptr ptr wstr wstr ptr ptr long long ptr wstr ptr ptr)
 @ stdcall CreateProcessW(wstr wstr ptr ptr long long ptr wstr ptr ptr)
 @ stdcall -version=0xA00+ CreatePseudoConsole(long long long long ptr) kernelbase.CreatePseudoConsole
 @ stdcall CreateRemoteThread(long ptr long ptr long long ptr)
@@ -205,8 +206,8 @@
 @ stdcall CreateWaitableTimerW(ptr long wstr)
 @ stdcall CtrlRoutine(ptr) kernelbase.CtrlRoutine
 @ stdcall DeactivateActCtx(long ptr)
-@ stdcall DebugActiveProcess(long)
-@ stdcall DebugActiveProcessStop(long)
+@ stdcall DebugActiveProcess(long) kernelbase.DebugActiveProcess
+@ stdcall DebugActiveProcessStop(long) kernelbase.DebugActiveProcessStop
 @ stdcall DebugBreak() ntdll.DbgBreakPoint
 @ stdcall DebugBreakProcess(long)
 @ stdcall DebugSetProcessKillOnExit(long)
@@ -278,7 +279,7 @@
 @ stdcall EnumResourceTypesW(long ptr long)
 @ stdcall EnumSystemCodePagesA(ptr long)
 @ stdcall EnumSystemCodePagesW(ptr long)
-@ stdcall EnumSystemFirmwareTables(long ptr long)
+@ stdcall EnumSystemFirmwareTables(long ptr long) kernelbase.EnumSystemFirmwareTables
 @ stdcall EnumSystemGeoID(long long ptr) kernelbase.EnumSystemGeoID
 @ stdcall EnumSystemLanguageGroupsA(ptr long ptr)
 @ stdcall EnumSystemLanguageGroupsW(ptr long ptr)
@@ -308,16 +309,16 @@
 @ stdcall ExitProcess(long) ; FIXME: ntdll.RtlExitUserProcess
 @ stdcall ExitThread(long) ; FIXME: ntdll.RtlExitUserThread
 @ stdcall ExitVDM(long long)
-@ stdcall ExpandEnvironmentStringsA(str ptr long)
-@ stdcall ExpandEnvironmentStringsW(wstr ptr long)
+@ stdcall ExpandEnvironmentStringsA(str ptr long) kernelbase.ExpandEnvironmentStringsA
+@ stdcall ExpandEnvironmentStringsW(wstr ptr long) kernelbase.ExpandEnvironmentStringsW
 @ stdcall ExpungeConsoleCommandHistoryA(long) kernelbase.ExpungeConsoleCommandHistoryA
 @ stdcall ExpungeConsoleCommandHistoryW(long) kernelbase.ExpungeConsoleCommandHistoryW
-@ stdcall FatalAppExitA(long str)
-@ stdcall FatalAppExitW(long wstr)
+@ stdcall FatalAppExitA(long str) kernelbase.FatalAppExitA
+@ stdcall FatalAppExitW(long wstr) kernelbase.FatalAppExitW
 @ stdcall FatalExit(long)
 @ stdcall FileTimeToDosDateTime(ptr ptr ptr)
-@ stdcall FileTimeToLocalFileTime(ptr ptr)
-@ stdcall FileTimeToSystemTime(ptr ptr)
+@ stdcall FileTimeToLocalFileTime(ptr ptr) kernelbase.FileTimeToLocalFileTime
+@ stdcall FileTimeToSystemTime(ptr ptr) kernelbase.FileTimeToSystemTime
 @ stdcall FillConsoleOutputAttribute(long long long long ptr) kernelbase.FillConsoleOutputAttribute
 @ stdcall FillConsoleOutputCharacterA(long long long long ptr) kernelbase.FillConsoleOutputCharacterA
 @ stdcall FillConsoleOutputCharacterW(long long long long ptr) kernelbase.FillConsoleOutputCharacterW
@@ -356,7 +357,7 @@
 @ stdcall FindNextVolumeMountPointW(long wstr long)
 @ stdcall FindNextVolumeW(long ptr long)
 @ stdcall -version=0x602+ FindPackagesByPackageFamily(wstr long ptr ptr ptr ptr ptr) kernelbase.FindPackagesByPackageFamily
-@ stdcall -version=0xA00+ DeriveCapabilitySidsFromName(wstr ptr ptr ptr ptr) kernelbase.DeriveCapabilitySidsFromName
+@ stdcall -version=0xA00+ DeriveCapabilitySidsFromName(ptr ptr ptr ptr ptr) kernelbase.DeriveCapabilitySidsFromName
 @ stdcall FindResourceA(long str str)
 @ stdcall FindResourceExA(long str str long)
 @ stdcall FindResourceExW(long wstr wstr long)
@@ -372,19 +373,19 @@
 @ stdcall FlushFileBuffers(long)
 @ stdcall FlushInstructionCache(long long long)
 @ stdcall -version=0x600+ FlushProcessWriteBuffers()
-@ stdcall FlushViewOfFile(ptr long)
+@ stdcall FlushViewOfFile(ptr long) kernelbase.FlushViewOfFile
 @ stdcall FoldStringA(long str long ptr long)
 @ stdcall FoldStringW(long wstr long ptr long)
 @ stdcall FormatMessageA(long ptr long long ptr long ptr) kernelbase.FormatMessageA
 @ stdcall FormatMessageW(long ptr long long ptr long ptr) kernelbase.FormatMessageW
 @ stdcall FreeConsole() kernelbase.FreeConsole
-@ stdcall FreeEnvironmentStringsA(ptr)
-@ stdcall FreeEnvironmentStringsW(ptr)
+@ stdcall FreeEnvironmentStringsA(ptr) kernelbase.FreeEnvironmentStringsA
+@ stdcall FreeEnvironmentStringsW(ptr) kernelbase.FreeEnvironmentStringsW
 @ stdcall FreeLibrary(long)
 @ stdcall FreeLibraryAndExitThread(long long)
 @ stdcall -version=0x600+ FreeLibraryWhenCallbackReturns(ptr ptr) ntdll.TpCallbackUnloadDllOnCompletion
 @ stdcall FreeResource(long)
-@ stdcall FreeUserPhysicalPages(long long long)
+@ stdcall FreeUserPhysicalPages(ptr ptr ptr) kernelbase.FreeUserPhysicalPages
 @ stdcall GenerateConsoleCtrlEvent(long long) kernelbase.GenerateConsoleCtrlEvent
 @ stdcall GetACP()
 @ stdcall -version=0x601+ GetActiveProcessorCount(long)
@@ -405,7 +406,7 @@
 @ stub -version=0x600+ GetCalendarDaysInMonth
 @ stub -version=0x600+ GetCalendarDifferenceInDays
 @ stdcall GetCalendarInfoA(long long long ptr long ptr)
-@ stdcall -version=0x600+ GetCalendarInfoEx(wstr long wstr long wstr long ptr) kernelbase.GetCalendarInfoEx
+@ stdcall -version=0x600+ GetCalendarInfoEx(wstr long ptr long ptr long ptr) kernelbase.GetCalendarInfoEx
 @ stdcall GetCalendarInfoW(long long long ptr long ptr) kernelbase.GetCalendarInfoW
 @ stub -version=0x600+ GetCalendarMonthsInYear
 @ stdcall -version=0x600+ GetCalendarSupportedDateRange(long ptr ptr)
@@ -424,8 +425,8 @@
 @ stdcall -version=0x600+ GetCompressedFileSizeTransactedW(wstr ptr ptr)
 @ stdcall GetCompressedFileSizeW(long ptr)
 @ stdcall GetComputerNameA(ptr ptr)
-@ stdcall GetComputerNameExA(long ptr ptr)
-@ stdcall GetComputerNameExW(long ptr ptr)
+@ stdcall GetComputerNameExA(long ptr ptr) kernelbase.GetComputerNameExA
+@ stdcall GetComputerNameExW(long ptr ptr) kernelbase.GetComputerNameExW
 @ stdcall GetComputerNameW(ptr ptr)
 @ stdcall GetConsoleAliasA(str str long str) kernelbase.GetConsoleAliasA
 @ stdcall GetConsoleAliasExesA(str long) kernelbase.GetConsoleAliasExesA
@@ -507,14 +508,14 @@
 @ stdcall -version=0x601+ -ret64 GetEnabledXStateFeatures()
 @ stdcall -version=0x600+ GetDurationFormat(long long ptr int64 wstr ptr long) kernelbase.GetDurationFormat
 @ stdcall -version=0x600+ GetDurationFormatEx(wstr long ptr int64 wstr ptr long) kernelbase.GetDurationFormatEx
-@ stdcall -version=0x600+ GetDynamicTimeZoneInformation(ptr)
-@ stdcall -version=0x602+ GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
-@ stdcall GetEnvironmentStrings()
-@ stdcall GetEnvironmentStringsA() GetEnvironmentStrings
-@ stdcall GetEnvironmentStringsW()
-@ stdcall GetEnvironmentVariableA(str ptr long)
-@ stdcall GetEnvironmentVariableW(wstr ptr long)
-@ stdcall -version=0x600+ GetErrorMode()
+@ stdcall -version=0x600+ GetDynamicTimeZoneInformation(ptr) kernelbase.GetDynamicTimeZoneInformation
+@ stdcall -version=0x602+ GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr) kernelbase.GetDynamicTimeZoneInformationEffectiveYears
+@ stdcall GetEnvironmentStrings() kernelbase.GetEnvironmentStrings
+@ stdcall GetEnvironmentStringsA() kernelbase.GetEnvironmentStringsA
+@ stdcall GetEnvironmentStringsW() kernelbase.GetEnvironmentStringsW
+@ stdcall GetEnvironmentVariableA(str ptr long) kernelbase.GetEnvironmentVariableA
+@ stdcall GetEnvironmentVariableW(wstr ptr long) kernelbase.GetEnvironmentVariableW
+@ stdcall -version=0x600+ GetErrorMode() kernelbase.GetErrorMode
 @ stdcall GetExitCodeProcess(long ptr)
 @ stdcall GetExitCodeThread(long ptr) kernelbase.GetExitCodeThread
 @ stdcall GetExpandedNameA(str ptr)
@@ -550,11 +551,11 @@
 @ stdcall GetGeoInfoW(long long ptr long long) kernelbase.GetGeoInfoW
 @ stdcall -i386 GetHandleContext(long) ; missing on x64
 @ stdcall GetHandleInformation(long ptr)
-@ stdcall GetLargePageMinimum()
+@ stdcall GetLargePageMinimum() kernelbase.GetLargePageMinimum
 @ stdcall GetLargestConsoleWindowSize(long) kernelbase.GetLargestConsoleWindowSize
 @ stdcall GetLastError() ntdll.RtlGetLastWin32Error
 @ stdcall -version=0x500-0x502 GetLinguistLangSize(ptr)
-@ stdcall GetLocalTime(ptr)
+@ stdcall GetLocalTime(ptr) kernelbase.GetLocalTime
 @ stdcall GetLocaleInfoA(long long ptr long) kernelbase.GetLocaleInfoA
 @ stdcall -version=0x600+ GetLocaleInfoEx(wstr long ptr long) kernelbase.GetLocaleInfoEx
 @ stdcall GetLocaleInfoW(long long ptr long) kernelbase.GetLocaleInfoW
@@ -595,7 +596,7 @@
 @ stdcall GetNamedPipeInfo(long ptr ptr ptr ptr)
 @ stdcall -version=0x600+ GetNamedPipeServerProcessId(ptr ptr)
 @ stdcall -version=0x600+ GetNamedPipeServerSessionId(ptr ptr)
-@ stdcall GetNativeSystemInfo(ptr)
+@ stdcall GetNativeSystemInfo(ptr) kernelbase.GetNativeSystemInfo
 @ stdcall GetNextVDMCommand(long)
 @ stdcall -version=0x500-0x502 GetNlsSectionName(long long long str str long)
 @ stdcall GetNumaAvailableMemoryNode(long ptr)
@@ -625,7 +626,7 @@
 @ stdcall -version=0x602+ GetApplicationUserModelIdFromToken(ptr ptr ptr) kernelbase.GetApplicationUserModelIdFromToken
 @ stdcall -version=0x602+ GetPackagePathByFullName(wstr ptr wstr) kernelbase.GetPackagePathByFullName
 @ stdcall -version=0x602+ GetPackagesByPackageFamily(wstr ptr ptr ptr ptr) kernelbase.GetPackagesByPackageFamily
-@ stdcall -version=0x600+ GetPhysicallyInstalledSystemMemory(ptr)
+@ stdcall -version=0x600+ GetPhysicallyInstalledSystemMemory(ptr) kernelbase.GetPhysicallyInstalledSystemMemory
 @ stdcall GetPriorityClass(long)
 @ stdcall GetPrivateProfileIntA(str str long str)
 @ stdcall GetPrivateProfileIntW(wstr wstr long wstr)
@@ -643,8 +644,8 @@
 @ stdcall -version=0x600+ GetProcessDEPPolicy(ptr ptr ptr)
 @ stdcall -version=0xA00+ GetProcessDefaultCpuSets(ptr ptr long ptr) kernelbase.GetProcessDefaultCpuSets
 @ stdcall GetProcessHandleCount(long ptr)
-@ stdcall -norelay GetProcessHeap()
-@ stdcall GetProcessHeaps(long ptr)
+@ stdcall -norelay GetProcessHeap() kernelbase.GetProcessHeap
+@ stdcall GetProcessHeaps(long ptr) kernelbase.GetProcessHeaps
 @ stdcall GetProcessId(long)
 @ stdcall GetProcessIdOfThread(ptr) kernelbase.GetProcessIdOfThread
 @ stdcall GetProcessIoCounters(long ptr)
@@ -685,17 +686,17 @@
 @ stdcall GetSystemDefaultUILanguage()
 @ stdcall GetSystemDirectoryA(ptr long)
 @ stdcall GetSystemDirectoryW(ptr long)
-@ stdcall GetSystemFileCacheSize(ptr ptr ptr)
-@ stdcall GetSystemFirmwareTable(long long ptr long)
-@ stdcall GetSystemInfo(ptr)
+@ stdcall GetSystemFileCacheSize(ptr ptr ptr) kernelbase.GetSystemFileCacheSize
+@ stdcall GetSystemFirmwareTable(long long ptr long) kernelbase.GetSystemFirmwareTable
+@ stdcall GetSystemInfo(ptr) kernelbase.GetSystemInfo
 @ stdcall GetSystemPowerStatus(ptr)
-@ stdcall -version=0x600+ GetSystemPreferredUILanguages(long ptr wstr ptr) kernelbase.GetSystemPreferredUILanguages
+@ stdcall -version=0x600+ GetSystemPreferredUILanguages(long ptr ptr ptr) kernelbase.GetSystemPreferredUILanguages
 @ stdcall GetSystemRegistryQuota(ptr ptr)
-@ stdcall GetSystemTime(ptr)
-@ stdcall GetSystemTimeAdjustment(ptr ptr ptr)
-@ stdcall GetSystemTimeAsFileTime(ptr)
-@ stdcall -version=0x602+ GetSystemTimePreciseAsFileTime(ptr)
-@ stdcall GetSystemTimes(ptr ptr ptr)
+@ stdcall GetSystemTime(ptr) kernelbase.GetSystemTime
+@ stdcall GetSystemTimeAdjustment(ptr ptr ptr) kernelbase.GetSystemTimeAdjustment
+@ stdcall GetSystemTimeAsFileTime(ptr) kernelbase.GetSystemTimeAsFileTime
+@ stdcall -version=0x602+ GetSystemTimePreciseAsFileTime(ptr) kernelbase.GetSystemTimePreciseAsFileTime
+@ stdcall GetSystemTimes(ptr ptr ptr) kernelbase.GetSystemTimes
 @ stdcall GetSystemWindowsDirectoryA(ptr long)
 @ stdcall GetSystemWindowsDirectoryW(ptr long)
 @ stdcall GetSystemWow64DirectoryA(ptr long)
@@ -716,20 +717,20 @@
 @ stdcall GetThreadIOPendingFlag(long ptr) kernelbase.GetThreadIOPendingFlag
 @ stdcall GetThreadId(ptr) kernelbase.GetThreadId
 @ stdcall GetThreadLocale()
-@ stdcall -version=0x600+ GetThreadPreferredUILanguages(long ptr wstr ptr) kernelbase.GetThreadPreferredUILanguages
+@ stdcall -version=0x600+ GetThreadPreferredUILanguages(long ptr ptr ptr) kernelbase.GetThreadPreferredUILanguages
 @ stdcall GetThreadPriority(long)
 @ stdcall GetThreadPriorityBoost(long ptr)
 @ stdcall -version=0xA00+ GetThreadSelectedCpuSets(ptr ptr long ptr) kernelbase.GetThreadSelectedCpuSets
 @ stdcall GetThreadSelectorEntry(long long ptr)
 @ stdcall GetThreadTimes(long ptr ptr ptr ptr)
 @ stdcall -version=0x600+ GetThreadUILanguage()
-@ stdcall GetTickCount()
-@ stdcall -version=0x600+ -ret64 GetTickCount64()
+@ stdcall GetTickCount() kernelbase.GetTickCount
+@ stdcall -version=0x600+ -ret64 GetTickCount64() kernelbase.GetTickCount64
 @ stdcall GetTimeFormatA(long long ptr str ptr long)
 @ stdcall -version=0x600+ GetTimeFormatEx(wstr long ptr wstr wstr long)
 @ stdcall GetTimeFormatW(long long ptr wstr ptr long)
-@ stdcall GetTimeZoneInformation(ptr)
-@ stdcall -version=0x600+ GetTimeZoneInformationForYear(long ptr ptr)
+@ stdcall GetTimeZoneInformation(ptr) kernelbase.GetTimeZoneInformation
+@ stdcall -version=0x600+ GetTimeZoneInformationForYear(long ptr ptr) kernelbase.GetTimeZoneInformationForYear
 @ stdcall -version=0x600+ GetUILanguageInfo(long wstr wstr ptr ptr)
 @ stdcall GetUserDefaultGeoName(ptr long) kernelbase.GetUserDefaultGeoName
 @ stdcall GetUserDefaultLCID()
@@ -737,7 +738,7 @@
 @ stdcall -version=0x600+ GetUserDefaultLocaleName(wstr long) kernelbase.GetUserDefaultLocaleName
 @ stdcall GetUserDefaultUILanguage()
 @ stdcall GetUserGeoID(long) kernelbase.GetUserGeoID
-@ stdcall -version=0x600+ GetUserPreferredUILanguages(long ptr wstr ptr) kernelbase.GetUserPreferredUILanguages
+@ stdcall -version=0x600+ GetUserPreferredUILanguages(long ptr ptr ptr) kernelbase.GetUserPreferredUILanguages
 @ stdcall GetVDMCurrentDirectories(long long)
 @ stdcall GetVersion() kernelbase.GetVersion
 @ stdcall GetVersionExA(ptr) kernelbase.GetVersionExA
@@ -753,52 +754,52 @@
 @ stdcall GetVolumePathNamesForVolumeNameW(wstr wstr long ptr)
 @ stdcall GetWindowsDirectoryA(ptr long)
 @ stdcall GetWindowsDirectoryW(ptr long)
-@ stdcall GetWriteWatch(long ptr long ptr ptr ptr)
+@ stdcall GetWriteWatch(long ptr long ptr ptr ptr) kernelbase.GetWriteWatch
 @ stdcall -version=0x601+ -arch=i386,x86_64,arm64ec GetXStateFeaturesMask(ptr ptr) kernelbase.GetXStateFeaturesMask
 @ stdcall GlobalAddAtomA(str)
 @ stdcall GlobalAddAtomW(wstr)
-@ stdcall GlobalAlloc(long long)
-@ stdcall GlobalCompact(long)
+@ stdcall GlobalAlloc(long long) kernelbase.GlobalAlloc
+@ stdcall GlobalCompact(long) kernelbase.GlobalCompact
 @ stdcall GlobalDeleteAtom(long)
 @ stdcall GlobalFindAtomA(str)
 @ stdcall GlobalFindAtomW(wstr)
-@ stdcall GlobalFix(long)
-@ stdcall GlobalFlags(long)
-@ stdcall GlobalFree(long)
+@ stdcall GlobalFix(long) kernelbase.GlobalFix
+@ stdcall GlobalFlags(long) kernelbase.GlobalFlags
+@ stdcall GlobalFree(long) kernelbase.GlobalFree
 @ stdcall GlobalGetAtomNameA(long ptr long)
 @ stdcall GlobalGetAtomNameW(long ptr long)
-@ stdcall GlobalHandle(ptr)
-@ stdcall GlobalLock(long)
-@ stdcall GlobalMemoryStatus(ptr)
-@ stdcall GlobalMemoryStatusEx(ptr)
-@ stdcall GlobalReAlloc(long long long)
-@ stdcall GlobalSize(long)
-@ stdcall GlobalUnWire(long)
-@ stdcall GlobalUnfix(long)
-@ stdcall GlobalUnlock(long)
-@ stdcall GlobalWire(long)
+@ stdcall GlobalHandle(ptr) kernelbase.GlobalHandle
+@ stdcall GlobalLock(long) kernelbase.GlobalLock
+@ stdcall GlobalMemoryStatus(ptr) kernelbase.GlobalMemoryStatus
+@ stdcall GlobalMemoryStatusEx(ptr) kernelbase.GlobalMemoryStatusEx
+@ stdcall GlobalReAlloc(long long long) kernelbase.GlobalReAlloc
+@ stdcall GlobalSize(long) kernelbase.GlobalSize
+@ stdcall GlobalUnWire(long) kernelbase.GlobalUnWire
+@ stdcall GlobalUnfix(long) kernelbase.GlobalUnfix
+@ stdcall GlobalUnlock(long) kernelbase.GlobalUnlock
+@ stdcall GlobalWire(long) kernelbase.GlobalWire
 @ stdcall Heap32First(ptr long long)
 @ stdcall Heap32ListFirst(long ptr)
 @ stdcall Heap32ListNext(long ptr)
 @ stdcall Heap32Next(ptr)
 @ stdcall HeapAlloc(long long long) ntdll.RtlAllocateHeap
-@ stdcall HeapCompact(long long)
-@ stdcall HeapCreate(long long long)
-@ stdcall -version=0x351-0x502 HeapCreateTagsW(ptr long wstr wstr)
-@ stdcall HeapDestroy(long)
-@ stdcall -version=0x351-0x502 HeapExtend(long long ptr long)
+@ stdcall HeapCompact(long long) kernelbase.HeapCompact
+@ stdcall HeapCreate(long long long) kernelbase.HeapCreate
+@ stdcall -version=0x351-0x502 HeapCreateTagsW(ptr long wstr wstr) kernelbase.HeapCreateTagsW
+@ stdcall HeapDestroy(long) kernelbase.HeapDestroy
+@ stdcall -version=0x351-0x502 HeapExtend(long long ptr long) kernelbase.HeapExtend
 @ stdcall HeapFree(long long long) ntdll.RtlFreeHeap
-@ stdcall HeapLock(long)
-@ stdcall HeapQueryInformation(long long ptr long ptr)
-@ stdcall -version=0x351-0x502 HeapQueryTagW(long long long long ptr)
+@ stdcall HeapLock(long) kernelbase.HeapLock
+@ stdcall HeapQueryInformation(long long ptr long ptr) kernelbase.HeapQueryInformation
+@ stdcall -version=0x351-0x502 HeapQueryTagW(long long long long ptr) kernelbase.HeapQueryTagW
 @ stdcall HeapReAlloc(long long ptr long) ntdll.RtlReAllocateHeap
-@ stdcall HeapSetInformation(ptr long ptr long)
+@ stdcall HeapSetInformation(ptr long ptr long) kernelbase.HeapSetInformation
 @ stdcall HeapSize(long long ptr) ntdll.RtlSizeHeap
-@ stdcall HeapSummary(long long ptr)
-@ stdcall HeapUnlock(long)
-@ stdcall -version=0x351-0x502 HeapUsage(long long long long ptr)
-@ stdcall HeapValidate(long long ptr)
-@ stdcall HeapWalk(long ptr)
+@ stdcall HeapSummary(long long ptr) kernelbase.HeapSummary
+@ stdcall HeapUnlock(long) kernelbase.HeapUnlock
+@ stdcall -version=0x351-0x502 HeapUsage(long long long long ptr) kernelbase.HeapUsage
+@ stdcall HeapValidate(long long ptr) kernelbase.HeapValidate
+@ stdcall HeapWalk(long ptr) kernelbase.HeapWalk
 @ stdcall -version=0x600+ IdnToAscii(long wstr long ptr long) kernelbase.IdnToAscii
 @ stdcall -version=0x600+ IdnToNameprepUnicode(long wstr long ptr long) kernelbase.IdnToNameprepUnicode
 @ stdcall -version=0x600+ IdnToUnicode(long wstr long ptr long) kernelbase.IdnToUnicode
@@ -841,15 +842,15 @@
 @ stdcall -version=0x600+ IsCalendarLeapYear(long long long)
 @ stdcall IsDBCSLeadByte(long)
 @ stdcall IsDBCSLeadByteEx(long long)
-@ stdcall IsDebuggerPresent()
-@ stdcall IsNLSDefinedString(long long ptr long long) kernelbase.IsNLSDefinedString
+@ stdcall IsDebuggerPresent() kernelbase.IsDebuggerPresent
+@ stdcall IsNLSDefinedString(long long ptr wstr long) kernelbase.IsNLSDefinedString
 @ stdcall -version=0x600+ IsNormalizedString(long wstr long) kernelbase.IsNormalizedString
 @ stdcall IsProcessInJob(long long ptr)
 @ stdcall IsProcessorFeaturePresent(long)
 @ stdcall IsSystemResumeAutomatic()
 @ stdcall -version=0x600+ IsThreadAFiber()
 @ stdcall -version=0x600+ IsThreadpoolTimerSet(ptr) ntdll.TpIsTimerSet
-@ stdcall IsTimeZoneRedirectionEnabled()
+@ stdcall IsTimeZoneRedirectionEnabled() kernelbase.IsTimeZoneRedirectionEnabled
 @ stub -version=0x600+ IsValidCalDateTime
 @ stdcall IsValidCodePage(long)
 @ stdcall IsValidLanguageGroup(long long)
@@ -859,7 +860,7 @@
 @ stdcall IsWow64Process(ptr ptr)
 @ stdcall -version=0xA00+ IsWow64Process2(ptr ptr ptr)
 @ stdcall -version=0xA00+ IsWow64GuestMachineSupported(long ptr)
-@ stdcall -version=0x601+ K32EmptyWorkingSet(long) EmptyWorkingSet
+@ stdcall -version=0x601+ K32EmptyWorkingSet(long) kernelbase.EmptyWorkingSet
 @ stdcall -version=0x601+ K32EnumDeviceDrivers(ptr long ptr) EnumDeviceDrivers
 @ stdcall -version=0x601+ K32EnumPageFilesA(ptr ptr) EnumPageFilesA
 @ stdcall -version=0x601+ K32EnumPageFilesW(ptr ptr) EnumPageFilesW
@@ -883,12 +884,12 @@
 @ stdcall -version=0x601+ K32GetProcessMemoryInfo(long ptr long) GetProcessMemoryInfo
 @ stdcall -version=0x601+ K32GetWsChanges(long ptr long) GetWsChanges
 @ stdcall -version=0x601+ K32GetWsChangesEx(long ptr ptr) GetWsChangesEx
-@ stdcall -version=0x601+ K32InitializeProcessForWsWatch(long) InitializeProcessForWsWatch
+@ stdcall -version=0x601+ K32InitializeProcessForWsWatch(long) kernelbase.InitializeProcessForWsWatch
 @ stdcall -version=0x601+ K32QueryWorkingSet(long ptr long) QueryWorkingSet
 @ stdcall -version=0x601+ K32QueryWorkingSetEx(long ptr long) QueryWorkingSetEx
-@ stdcall -version=0x600+ LCIDToLocaleName(long wstr long long) kernelbase.LCIDToLocaleName
+@ stdcall -version=0x600+ LCIDToLocaleName(long ptr long long) kernelbase.LCIDToLocaleName
 @ stdcall LCMapStringA(long long str long ptr long) kernelbase.LCMapStringA
-@ stdcall -version=0x600+ LCMapStringEx(long long wstr long ptr long ptr ptr long) kernelbase.LCMapStringEx
+@ stdcall -version=0x600+ LCMapStringEx(wstr long wstr long ptr long ptr ptr long) kernelbase.LCMapStringEx
 @ stdcall LCMapStringW(long long wstr long ptr long) kernelbase.LCMapStringW
 @ stdcall LZClose(long)
 @ stdcall LZCloseFile(long)
@@ -913,17 +914,17 @@
 @ stdcall LoadResource(long long)
 @ stub -version=0x600+ LoadStringBaseExW
 @ stub -version=0x600+ LoadStringBaseW
-@ stdcall LocalAlloc(long long)
-@ stdcall LocalCompact(long)
-@ stdcall LocalFileTimeToFileTime(ptr ptr)
-@ stdcall LocalFlags(long)
-@ stdcall LocalFree(long)
-@ stdcall LocalHandle(ptr)
-@ stdcall LocalLock(long)
-@ stdcall LocalReAlloc(long long long)
-@ stdcall LocalShrink(long long)
-@ stdcall LocalSize(long)
-@ stdcall LocalUnlock(long)
+@ stdcall LocalAlloc(long long) kernelbase.LocalAlloc
+@ stdcall LocalCompact(long) kernelbase.LocalCompact
+@ stdcall LocalFileTimeToFileTime(ptr ptr) kernelbase.LocalFileTimeToFileTime
+@ stdcall LocalFlags(long) kernelbase.LocalFlags
+@ stdcall LocalFree(long) kernelbase.LocalFree
+@ stdcall LocalHandle(ptr) kernelbase.LocalHandle
+@ stdcall LocalLock(long) kernelbase.LocalLock
+@ stdcall LocalReAlloc(long long long) kernelbase.LocalReAlloc
+@ stdcall LocalShrink(long long) kernelbase.LocalShrink
+@ stdcall LocalSize(long) kernelbase.LocalSize
+@ stdcall LocalUnlock(long) kernelbase.LocalUnlock
 @ stdcall -version=0x600+ LocaleNameToLCID(wstr long) kernelbase.LocaleNameToLCID
 @ stdcall -version=0x601+ -arch=i386,x86_64,arm64ec LocateXStateFeature(ptr long ptr) kernelbase.LocateXStateFeature
 @ stdcall LockFile(long long long long long)
@@ -932,8 +933,8 @@
 @ stdcall -version=0xA00+ LogUnexpectedCodepath(ptr) ntdll.RtlLogUnexpectedCodepath
 @ stdcall MapUserPhysicalPages(ptr long ptr)
 @ stdcall MapUserPhysicalPagesScatter(ptr long ptr)
-@ stdcall MapViewOfFile(long long long long long)
-@ stdcall MapViewOfFileEx(long long long long long ptr)
+@ stdcall MapViewOfFile(long long long long long) kernelbase.MapViewOfFile
+@ stdcall MapViewOfFileEx(long long long long long ptr) kernelbase.MapViewOfFileEx
 @ stdcall -version=0x600+ MapViewOfFileExNuma(long long long long long ptr long) kernelbase.MapViewOfFileExNuma
 @ stdcall Module32First(long ptr)
 @ stdcall Module32FirstW(long ptr)
@@ -985,8 +986,8 @@
 @ stdcall -version=0x602+ OpenThreadToken(long long long ptr) kernelbase.OpenThreadToken
 @ stdcall OpenWaitableTimerA(long long str)
 @ stdcall OpenWaitableTimerW(long long wstr)
-@ stdcall OutputDebugStringA(str)
-@ stdcall OutputDebugStringW(wstr)
+@ stdcall OutputDebugStringA(str) kernelbase.OutputDebugStringA
+@ stdcall OutputDebugStringW(wstr) kernelbase.OutputDebugStringW
 @ stdcall -version=0x602+ PackageFamilyNameFromFullName(wstr ptr ptr) kernelbase.PackageFamilyNameFromFullName
 @ stdcall -version=0x602+ ParseApplicationUserModelId(wstr ptr ptr ptr ptr) kernelbase.ParseApplicationUserModelId
 @ stdcall PeekConsoleInputA(ptr ptr long ptr) kernelbase.PeekConsoleInputA
@@ -1022,18 +1023,17 @@
 @ stdcall -version=0x601+ GetProcessorSystemCycleTime(long ptr ptr)
 @ stdcall QueryInformationJobObject(long long ptr long ptr)
 @ stdcall QueryMemoryResourceNotification(ptr ptr)
-@ stdcall QueryPerformanceCounter(ptr)
-@ stdcall QueryPerformanceFrequency(ptr)
+@ stdcall QueryPerformanceCounter(ptr) kernelbase.QueryPerformanceCounter
+@ stdcall QueryPerformanceFrequency(ptr) kernelbase.QueryPerformanceFrequency
 @ stdcall -version=0x600+ QueryProcessAffinityUpdateMode(ptr ptr)
 @ stdcall -version=0x600+ QueryProcessCycleTime(ptr ptr)
 @ stdcall -version=0x600+ QueryThreadCycleTime(ptr ptr)
 @ stdcall -version=0x600+ QueryThreadpoolStackInformation(ptr ptr) kernelbase.QueryThreadpoolStackInformation
 @ stdcall -arch=win64 QueryUmsThreadInformation(ptr long ptr long ptr)
-@ stdcall -version=0x600+ QueryUnbiasedInterruptTime(ptr)
-@ stdcall -version=0x602+ QueryUnbiasedInterruptTimePrecise(ptr)
+@ stdcall -version=0x600+ QueryUnbiasedInterruptTime(ptr) kernelbase.QueryUnbiasedInterruptTime
 @ stdcall QueueUserAPC(ptr long long)
 @ stdcall QueueUserWorkItem(ptr ptr long) kernelbase.QueueUserWorkItem
-@ stdcall -norelay RaiseException(long long long ptr)
+@ stdcall -norelay RaiseException(long long long ptr) kernelbase.RaiseException
 @ stdcall -version=0x602+ RaiseFailFastException(ptr ptr long) kernelbase.RaiseFailFastException
 @ stdcall ReOpenFile(ptr long long long)
 @ stdcall ReadConsoleA(long ptr long ptr ptr) kernelbase.ReadConsoleA
@@ -1129,7 +1129,7 @@
 @ stdcall -version=0x602+ ResolveDelayLoadedAPI(ptr ptr ptr ptr ptr long) ntdll.LdrResolveDelayLoadedAPI
 @ stdcall -version=0x602+ ResolveDelayLoadsFromDll(ptr str long) ntdll.LdrResolveDelayLoadsFromDll
 @ stdcall ResetEvent(long)
-@ stdcall ResetWriteWatch(ptr long)
+@ stdcall ResetWriteWatch(ptr long) kernelbase.ResetWriteWatch
 @ stdcall -version=0xA00+ ResizePseudoConsole(ptr long) kernelbase.ResizePseudoConsole
 @ stdcall -version=0x601+ ResolveLocaleName(wstr ptr long) kernelbase.ResolveLocaleName
 @ stdcall RestoreLastError(long) ntdll.RtlRestoreLastWin32Error
@@ -1160,17 +1160,16 @@
 @ stdcall -version=0x500-0x502 SetCPGlobal(long)
 @ stdcall SetCalendarInfoA(long long long str)
 @ stdcall SetCalendarInfoW(long long long wstr)
-@ stdcall SetClientTimeZoneInformation(ptr)
 @ stdcall SetComPlusPackageInstallStatus(long)
 @ stdcall SetCommBreak(long)
 @ stdcall SetCommConfig(long ptr long)
 @ stdcall SetCommMask(long ptr)
 @ stdcall SetCommState(long ptr)
 @ stdcall SetCommTimeouts(long ptr)
-@ stdcall SetComputerNameA(str)
-@ stdcall SetComputerNameExA(long str)
-@ stdcall SetComputerNameExW(long wstr)
-@ stdcall SetComputerNameW(wstr)
+@ stdcall SetComputerNameA(str) kernelbase.SetComputerNameA
+@ stdcall SetComputerNameExA(long str) kernelbase.SetComputerNameExA
+@ stdcall SetComputerNameExW(long wstr) kernelbase.SetComputerNameExW
+@ stdcall SetComputerNameW(wstr) kernelbase.SetComputerNameW
 @ stdcall SetConsoleActiveScreenBuffer(long) kernelbase.SetConsoleActiveScreenBuffer
 @ stdcall SetConsoleCP(long) kernelbase.SetConsoleCP
 @ stdcall -version=0x351-0x502 SetConsoleCommandHistoryMode(long) kernelbase.SetConsoleCommandHistoryMode
@@ -1212,13 +1211,13 @@
 @ stdcall -version=0x602+ SetDefaultDllDirectories(long)
 @ stdcall SetDllDirectoryA(str)
 @ stdcall SetDllDirectoryW(wstr)
-@ stdcall -version=0x600+ SetDynamicTimeZoneInformation(ptr)
+@ stdcall -version=0x600+ SetDynamicTimeZoneInformation(ptr) kernelbase.SetDynamicTimeZoneInformation
 @ stdcall SetEndOfFile(long)
 @ stdcall SetEnvironmentStringsA(ptr)
-@ stdcall SetEnvironmentStringsW(ptr)
-@ stdcall SetEnvironmentVariableA(str str)
-@ stdcall SetEnvironmentVariableW(wstr wstr)
-@ stdcall SetErrorMode(long)
+@ stdcall SetEnvironmentStringsW(ptr) kernelbase.SetEnvironmentStringsW
+@ stdcall SetEnvironmentVariableA(str str) kernelbase.SetEnvironmentVariableA
+@ stdcall SetEnvironmentVariableW(wstr wstr) kernelbase.SetEnvironmentVariableW
+@ stdcall SetErrorMode(long) kernelbase.SetErrorMode
 @ stdcall SetEvent(long)
 @ stdcall -version=0x600+ SetEventWhenCallbackReturns(ptr ptr) ntdll.TpCallbackSetEventOnCompletion
 @ stdcall SetFileApisToANSI()
@@ -1249,7 +1248,7 @@
 @ stdcall SetLastError(long) ntdll.RtlSetLastWin32Error
 @ stdcall SetLocalPrimaryComputerNameA(long long) ; missing in XP SP3
 @ stdcall SetLocalPrimaryComputerNameW(long long) ; missing in XP SP3
-@ stdcall SetLocalTime(ptr)
+@ stdcall SetLocalTime(ptr) kernelbase.SetLocalTime
 @ stdcall SetLocaleInfoA(long long str)
 @ stdcall SetLocaleInfoW(long long wstr) kernelbase.SetLocaleInfoW
 @ stdcall SetMailslotInfo(long long)
@@ -1271,10 +1270,10 @@
 @ stdcall SetProcessWorkingSetSizeEx(long long long long)
 @ stdcall SetStdHandle(long long) kernelbase.SetStdHandle
 @ stdcall -version=0x600+ SetStdHandleEx(long long ptr) kernelbase.SetStdHandleEx
-@ stdcall SetSystemFileCacheSize(long long long)
+@ stdcall SetSystemFileCacheSize(long long long) kernelbase.SetSystemFileCacheSize
 @ stdcall SetSystemPowerState(long long)
-@ stdcall SetSystemTime(ptr)
-@ stdcall SetSystemTimeAdjustment(long long)
+@ stdcall SetSystemTime(ptr) kernelbase.SetSystemTime
+@ stdcall SetSystemTimeAdjustment(long long) kernelbase.SetSystemTimeAdjustment
 @ stdcall SetTapeParameters(ptr long ptr)
 @ stdcall SetTapePosition(ptr long long long long long)
 @ stdcall SetTermsrvAppInstallMode(long)
@@ -1284,11 +1283,11 @@
 @ stdcall -version=0x600+ SetThreadErrorMode(long ptr) kernelbase.SetThreadErrorMode
 @ stdcall SetThreadExecutionState(long)
 @ stdcall SetThreadIdealProcessor(long long) kernelbase.SetThreadIdealProcessor
-@ stdcall GetThreadIdealProcessorEx(ptr ptr) kernelbase.GetThreadIdealProcessorEx
+@ stdcall GetThreadIdealProcessorEx(long ptr) kernelbase.GetThreadIdealProcessorEx
 @ stdcall SetThreadIdealProcessorEx(ptr ptr ptr)
 @ stdcall -version=0x602+ SetThreadInformation(long long ptr long) kernelbase.SetThreadInformation
 @ stdcall SetThreadLocale(long)
-@ stdcall -version=0x600+ SetThreadPreferredUILanguages(long wstr ptr) kernelbase.SetThreadPreferredUILanguages
+@ stdcall -version=0x600+ SetThreadPreferredUILanguages(long ptr ptr) kernelbase.SetThreadPreferredUILanguages
 @ stdcall SetThreadPriority(long long)
 @ stdcall SetThreadPriorityBoost(long long)
 @ stdcall -version=0x602+ SetThreadToken(ptr ptr) kernelbase.SetThreadToken
@@ -1302,7 +1301,7 @@
 @ stdcall -version=0x602+ SetThreadpoolTimerEx(ptr ptr long long) ntdll.TpSetTimerEx
 @ stdcall -version=0x600+ SetThreadpoolWait(ptr long ptr) ntdll.TpSetWait
 @ stdcall -version=0x602+ SetThreadpoolWaitEx(ptr long ptr ptr) ntdll.TpSetWaitEx
-@ stdcall SetTimeZoneInformation(ptr)
+@ stdcall SetTimeZoneInformation(ptr) kernelbase.SetTimeZoneInformation
 @ stdcall SetTimerQueueTimer(long ptr ptr long long long)
 @ stdcall -arch=win64 SetUmsThreadInformation(ptr long ptr long)
 @ stdcall SetUnhandledExceptionFilter(ptr)
@@ -1329,8 +1328,8 @@
 @ stdcall SuspendThread(long) kernelbase.SuspendThread
 @ stdcall SwitchToFiber(ptr)
 @ stdcall SwitchToThread() kernelbase.SwitchToThread
-@ stdcall SystemTimeToFileTime(ptr ptr)
-@ stdcall SystemTimeToTzSpecificLocalTime(ptr ptr ptr)
+@ stdcall SystemTimeToFileTime(ptr ptr) kernelbase.SystemTimeToFileTime
+@ stdcall SystemTimeToTzSpecificLocalTime(ptr ptr ptr) kernelbase.SystemTimeToTzSpecificLocalTime
 @ stdcall -version=0x601+ SystemTimeToTzSpecificLocalTimeEx(ptr ptr ptr) kernelbase.SystemTimeToTzSpecificLocalTimeEx
 @ stdcall TerminateJobObject(ptr long)
 @ stdcall TerminateProcess(ptr long)
@@ -1349,7 +1348,7 @@
 @ stdcall -version=0x601+ TryAcquireSRWLockShared(ptr) ntdll.RtlTryAcquireSRWLockShared
 @ stdcall TryEnterCriticalSection(ptr) ntdll.RtlTryEnterCriticalSection
 @ stdcall -version=0x600+ TrySubmitThreadpoolCallback(ptr ptr ptr) kernelbase.TrySubmitThreadpoolCallback
-@ stdcall TzSpecificLocalTimeToSystemTime(ptr ptr ptr)
+@ stdcall TzSpecificLocalTimeToSystemTime(ptr ptr ptr) kernelbase.TzSpecificLocalTimeToSystemTime
 @ stdcall -version=0x601+ TzSpecificLocalTimeToSystemTimeEx(ptr ptr ptr) kernelbase.TzSpecificLocalTimeToSystemTimeEx
 @ stdcall -arch=win64 UmsThreadYield(ptr)
 @ stdcall UTRegister(long str str str ptr ptr ptr)
@@ -1357,7 +1356,7 @@
 @ stdcall UnhandledExceptionFilter(ptr)
 @ stdcall UnlockFile(long long long long long)
 @ stdcall UnlockFileEx(long long long long ptr)
-@ stdcall UnmapViewOfFile(ptr)
+@ stdcall UnmapViewOfFile(ptr) kernelbase.UnmapViewOfFile
 @ stdcall -version=0x602+ UnmapViewOfFileEx(ptr long)
 @ stdcall -version=0x600+ UnregisterApplicationRecoveryCallback()
 @ stdcall -version=0x600+ UnregisterApplicationRestart()
@@ -1379,21 +1378,21 @@
 @ stdcall -version=0x600+ VerifyScripts(long wstr long wstr long) kernelbase.VerifyScripts
 @ stdcall VerifyVersionInfoA(long long double)
 @ stdcall VerifyVersionInfoW(long long double)
-@ stdcall VirtualAlloc(ptr long long long)
-@ stdcall VirtualAllocEx(long ptr long long long)
+@ stdcall VirtualAlloc(ptr long long long) kernelbase.VirtualAlloc
+@ stdcall VirtualAllocEx(long ptr long long long) kernelbase.VirtualAllocEx
 @ stdcall -version=0x600+ VirtualAllocExNuma(long ptr long long long long) kernelbase.VirtualAllocExNuma
-@ stdcall VirtualFree(ptr long long)
-@ stdcall VirtualFreeEx(long ptr long long)
-@ stdcall VirtualLock(ptr long)
-@ stdcall VirtualProtect(ptr long long ptr)
-@ stdcall VirtualProtectEx(long ptr long long ptr)
-@ stdcall VirtualQuery(ptr ptr long)
-@ stdcall VirtualQueryEx(long ptr ptr long)
-@ stdcall VirtualUnlock(ptr long)
+@ stdcall VirtualFree(ptr long long) kernelbase.VirtualFree
+@ stdcall VirtualFreeEx(long ptr long long) kernelbase.VirtualFreeEx
+@ stdcall VirtualLock(ptr long) kernelbase.VirtualLock
+@ stdcall VirtualProtect(ptr long long ptr) kernelbase.VirtualProtect
+@ stdcall VirtualProtectEx(long ptr long long ptr) kernelbase.VirtualProtectEx
+@ stdcall VirtualQuery(ptr ptr long) kernelbase.VirtualQuery
+@ stdcall VirtualQueryEx(long ptr ptr long) kernelbase.VirtualQueryEx
+@ stdcall VirtualUnlock(ptr long) kernelbase.VirtualUnlock
 @ stdcall WTSGetActiveConsoleSessionId()
 @ stdcall WaitCommEvent(long ptr ptr)
-@ stdcall WaitForDebugEvent(ptr long)
-@ stdcall -version=0xA00+ WaitForDebugEventEx(ptr long)
+@ stdcall WaitForDebugEvent(ptr long) kernelbase.WaitForDebugEvent
+@ stdcall -version=0xA00+ WaitForDebugEventEx(ptr long) kernelbase.WaitForDebugEventEx
 @ stdcall WaitForMultipleObjects(long ptr long long)
 @ stdcall WaitForMultipleObjectsEx(long ptr long long long)
 @ stdcall WaitForSingleObject(long long)
@@ -1424,9 +1423,9 @@
 @ stdcall WinExec(str long)
 @ stdcall Wow64DisableWow64FsRedirection(ptr)
 @ stdcall Wow64EnableWow64FsRedirection(long)
-@ stdcall -version=0x600+ Wow64GetThreadContext(ptr ptr) kernelbase.Wow64GetThreadContext
+@ stdcall -version=0x600+ Wow64GetThreadContext(long ptr) kernelbase.Wow64GetThreadContext
 @ stdcall Wow64RevertWow64FsRedirection(ptr)
-@ stdcall -version=0x600+ Wow64SetThreadContext(ptr ptr) kernelbase.Wow64SetThreadContext
+@ stdcall -version=0x600+ Wow64SetThreadContext(long ptr) kernelbase.Wow64SetThreadContext
 @ stdcall -version=0x600+ Wow64SuspendThread(ptr)
 @ stdcall WriteConsoleA(long ptr long ptr ptr) kernelbase.WriteConsoleA
 @ stdcall WriteConsoleInputA(long ptr long ptr) kernelbase.WriteConsoleInputA
@@ -1498,7 +1497,5 @@
 ;@ stdcall -arch=x86_64 uaw_wcsicmp(wstr wstr)
 ;@ stdcall -arch=x86_64 uaw_wcslen(wstr)
 ;@ stdcall -arch=x86_64 uaw_wcsrchr(wstr long)
-@ stdcall QueryInterruptTime(ptr)
-@ stdcall QueryInterruptTimePrecise(ptr)
 @ stdcall GetThreadDescription(ptr ptr)
 @ stdcall SetThreadDescription(ptr wstr) kernelbase.SetThreadDescription

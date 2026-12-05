@@ -286,6 +286,9 @@ typedef enum _PLUGPLAY_EVENT_CATEGORY
     PowerEvent,
     VetoEvent,
     BlockedDriverEvent,
+    InvalidIDEvent,
+    DevicePropertyChangeEvent,
+    DeviceInstanceRemovalEvent,
     MaxPlugEventCategory
 } PLUGPLAY_EVENT_CATEGORY;
 
@@ -420,6 +423,24 @@ typedef struct _KEY_BASIC_INFORMATION
 } KEY_BASIC_INFORMATION, *PKEY_BASIC_INFORMATION;
 
 #endif
+
+/* Kernel and user mode alike: the configuration manager uses these too */
+/* KeyFlagsInformation from Vista on */
+typedef struct _KEY_FLAGS_INFORMATION
+{
+    ULONG Wow64Flags;
+    ULONG KeyFlags;
+    ULONG ControlFlags;
+} KEY_FLAGS_INFORMATION, *PKEY_FLAGS_INFORMATION;
+
+#define REG_FLAG_VOLATILE           0x0001
+#define REG_FLAG_LINK               0x0002
+
+/* KEY_CONTROL_FLAGS_INFORMATION.ControlFlags: UAC registry virtualization */
+#define REG_KEY_DONT_VIRTUALIZE     0x0002
+#define REG_KEY_DONT_SILENT_FAIL    0x0004
+#define REG_KEY_RECURSE_FLAG        0x0008
+#define REG_KEY_CONTROL_FLAGS_VALID (REG_KEY_DONT_VIRTUALIZE | REG_KEY_DONT_SILENT_FAIL | REG_KEY_RECURSE_FLAG)
 
 //
 // Plug and Play Event Block

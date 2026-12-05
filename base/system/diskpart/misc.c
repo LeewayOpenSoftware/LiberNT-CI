@@ -53,6 +53,24 @@ IsHexString(
     return TRUE;
 }
 
+WCHAR
+IsDriveLetter(
+    _In_ PWSTR pszString)
+{
+    INT nLength;
+
+    nLength = wcslen(pszString);
+    if ((nLength == 0) || (nLength > 2))
+        return UNICODE_NULL;
+
+    if (!iswalpha(pszString[0]))
+        return UNICODE_NULL;
+
+    if ((nLength > 1) && (pszString[1] != L':'))
+        return UNICODE_NULL;
+
+    return pszString[0];
+}
 
 BOOL
 HasPrefix(
@@ -307,4 +325,36 @@ PrintBusType(
                     IDS_BUSTYPE_OTHER,
                     pszBuffer,
                     cchBufferMax);
+}
+
+/* Unimplemented command: the VDS "not supported" error and the service-failure exit code, so a script stops here */
+EXIT_CODE
+ReportNotSupported(VOID)
+{
+    ConResPuts(StdOut, IDS_ERROR_NOT_SUPPORTED);
+    return EXIT_SERVICE;
+}
+
+/* Operation refused or failed by the system: Win11's generic error line with the Win32 text of the status, service-failure exit code */
+EXIT_CODE
+ReportNtError(
+    _In_ NTSTATUS Status)
+{
+    WCHAR szMessage[256];
+    DWORD dwLength;
+
+    dwLength = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                              NULL,
+                              RtlNtStatusToDosError(Status),
+                              0,
+                              szMessage,
+                              ARRAYSIZE(szMessage),
+                              NULL);
+    while ((dwLength > 0) && ((szMessage[dwLength - 1] == L'\r') || (szMessage[dwLength - 1] == L'\n')))
+        szMessage[--dwLength] = UNICODE_NULL;
+    if (dwLength == 0)
+        StringCchPrintfW(szMessage, ARRAYSIZE(szMessage), L"0x%08lx", Status);
+
+    ConResPrintf(StdOut, IDS_ERROR_ENCOUNTERED, szMessage);
+    return EXIT_SERVICE;
 }

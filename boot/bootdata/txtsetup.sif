@@ -17,7 +17,7 @@ Windows = "\"
 "Windows\welcome.ini" = 1
 "Windows\welcome" = 1
 
-; A file listed here keeps its installed copy when Setup upgrades LiberNT,
+; A file listed here keeps its installed copy when Setup upgrades Orosi,
 ; and is copied only when it is missing.
 [SystemTrees.Preserve]
 "Windows\system.ini" = 1
@@ -555,6 +555,7 @@ AddReg = comreg.inf,AddReg
 AddReg = caroots.inf,AddReg
 AddReg = registry.inf,AddReg
 AddReg = comreg.inf,AddReg
+AddReg = registry.inf,AddReg.Upgrade
 
 ; Settings an upgrade takes back from the installed system after applying the
 ; registry above: a whole key, or one value when a value name is given.
@@ -570,6 +571,18 @@ HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon","AutoAdminLogon"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon","DefaultDomainName"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon","DefaultPassword"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon","DefaultUserName"
+; UAC as installed: the upgrade rule in winlogon decides from it, never the shipped default
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","EnableLUA"
+; the other UAC policies as the administrator set them (each reader defaults an absent one to the shipped value)
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","ConsentPromptBehaviorAdmin"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","ConsentPromptBehaviorUser"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","PromptOnSecureDesktop"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","FilterAdministratorToken"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","ValidateAdminCodeSignatures"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","EnableInstallerDetection"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","EnableVirtualization"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","EnableSecureUIAPaths"
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System","EnableUIADesktopToggle"
 HKCU,"Control Panel\International"
 HKCU,"Keyboard Layout\Preload"
 
@@ -577,7 +590,7 @@ HKCU,"Keyboard Layout\Preload"
 ; copy upgraded in place: a whole key, or one value when a value name is given.
 [HiveInfs.Upgrade.Remove]
 HKLM,"SYSTEM\CurrentControlSet\Services\DiagData"
-HKLM,"SOFTWARE\LiberNT\DiagnosticData"
+HKLM,"SOFTWARE\Orosi\DiagnosticData"
 HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection","AllowTelemetry"
 
 ; Files and directories of such a component, named relative to the system root.
@@ -605,7 +618,7 @@ system32\taskmgr11.exe
 DiagnosticData,dir
 
 [Strings]
-cdname      = "LiberNT Installation Media"
-productname = "LiberNT"
+cdname      = "Orosi Installation Media"
+productname = "Orosi"
 
 ; EOF

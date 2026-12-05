@@ -28,6 +28,62 @@ FAST_MUTEX ExpEnvironmentLock;
 ERESOURCE ExpFirmwareTableResource;
 LIST_ENTRY ExpFirmwareTableProviderListHead;
 
+static
+BOOLEAN
+ExpCallerSeesKernelAddresses(VOID)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+
+    return PreviousMode == KernelMode || SeSinglePrivilegeCheck(SeDebugPrivilege, PreviousMode);
+}
+
+static
+PVOID
+ExpUserAddressOnly(IN PVOID Address)
+{
+    return (ULONG_PTR)Address <= (ULONG_PTR)MmHighestUserAddress ? Address : NULL;
+}
+
+static
+BOOLEAN
+ExpIsRestrictedCaller(VOID)
+{
+    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    PACCESS_TOKEN Token;
+    BOOLEAN Restricted;
+
+    if (ExGetPreviousMode() == KernelMode)
+        return FALSE;
+
+    SeCaptureSubjectContext(&SubjectContext);
+    SeLockSubjectContext(&SubjectContext);
+    Token = SeQuerySubjectContextToken(&SubjectContext);
+    Restricted = SepGetTokenIntegrityRid(Token) < SECURITY_MANDATORY_MEDIUM_RID ||
+                 (((PTOKEN)Token)->TokenFlags & TOKEN_LOWBOX) != 0;
+    SeUnlockSubjectContext(&SubjectContext);
+    SeReleaseSubjectContext(&SubjectContext);
+    return Restricted;
+}
+
+static
+BOOLEAN
+ExpIsRestrictedClass(IN SYSTEM_INFORMATION_CLASS SystemInformationClass)
+{
+    switch (SystemInformationClass)
+    {
+        case SystemModuleInformation:
+        case SystemLocksInformation:
+        case SystemHandleInformation:
+        case SystemObjectInformation:
+        case SystemExtendedHandleInformation:
+        case SystemBigPoolInformation:
+        case SystemModuleInformationEx:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
 FORCEINLINE
 NTSTATUS
 ExpConvertLdrModuleToRtlModule(IN ULONG ModuleCount,
@@ -1285,7 +1341,7 @@ QSI_DEF(SystemPathInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
-/* Class 5 - Process Information / 57 - SystemExtendedProcessInformation  */
+/* Class 5 - Process Information / 57 - SystemExtendedProcessInformation / 53 - one session's processes */
 #define TAG_EXP_PROCESS_INFO 'PIxE'
 static
 NTSTATUS
@@ -1293,7 +1349,9 @@ ExpQuerySystemProcessInformation(
     _Out_writes_bytes_(Size) PVOID Buffer,
     _In_ ULONG Size,
     _Out_ PULONG ReqSize,
-    _In_ BOOLEAN Extended)
+    _In_ BOOLEAN Extended,
+    _In_ BOOLEAN FilterSession,
+    _In_ ULONG SessionId)
 {
     const ULONG ThreadInfoSize = Extended ? sizeof(SYSTEM_EXTENDED_THREAD_INFORMATION) : sizeof(SYSTEM_THREAD_INFORMATION);
     PSYSTEM_PROCESS_INFORMATION SpiCurrent, SpiLast = NULL;
@@ -1321,6 +1379,7 @@ ExpQuerySystemProcessInformation(
     BOOLEAN _SEH2_VOLATILE Locked = FALSE;
     UNICODE_STRING RecordName;
     ULONG RecordSize;
+    BOOLEAN ShowAddresses = ExpCallerSeesKernelAddresses();
 
     _SEH2_TRY
     {
@@ -1337,8 +1396,15 @@ ExpQuerySystemProcessInformation(
             Overflow = TRUE;
         }
 
-        /* Zero user's buffer */
-        if (!Overflow) RtlZeroMemory(Spi, Size);
+        /* Zero user's buffer. Class 53 writes only the empty-list terminator: Windows leaves
+           the bytes past the records as they were (the records themselves are copied whole) */
+        if (!Overflow)
+        {
+            if (FilterSession)
+                Spi->NextEntryOffset = 0;
+            else
+                RtlZeroMemory(Spi, Size);
+        }
 
         SystemProcess = PsIdleProcess;
         Process = SystemProcess;
@@ -1353,10 +1419,12 @@ ExpQuerySystemProcessInformation(
             ExAcquirePushLockShared(&Process->ProcessLock);
             Locked = TRUE;
 
-            if ((Process->ProcessExiting) &&
-                (Process->Pcb.Header.SignalState) &&
-                !(Process->ActiveThreads) &&
-                (IsListEmpty(&Process->Pcb.ThreadListHead)))
+            /* Class 53 lists one session: other processes take no room and no record */
+            if ((FilterSession && MmGetSessionId(Process) != SessionId) ||
+                ((Process->ProcessExiting) &&
+                 (Process->Pcb.Header.SignalState) &&
+                 !(Process->ActiveThreads) &&
+                 (IsListEmpty(&Process->Pcb.ThreadListHead))))
             {
                 CurrentSize = 0;
                 ImageNameMaximumLength = 0;
@@ -1504,7 +1572,8 @@ ExpQuerySystemProcessInformation(
                     ThreadInfo->UserTime.QuadPart = UInt32x32To64(CurrentThread->Tcb.UserTime, KeMaximumIncrement);
                     ThreadInfo->CreateTime.QuadPart = CurrentThread->CreateTime.QuadPart;
                     ThreadInfo->WaitTime = CurrentThread->Tcb.WaitTime;
-                    ThreadInfo->StartAddress = (PVOID) CurrentThread->StartAddress;
+                    ThreadInfo->StartAddress = ShowAddresses ? (PVOID)CurrentThread->StartAddress :
+                                                               ExpUserAddressOnly((PVOID)CurrentThread->StartAddress);
                     ThreadInfo->ClientId = CurrentThread->Cid;
                     ThreadInfo->Priority = CurrentThread->Tcb.Priority;
                     ThreadInfo->BasePriority = CurrentThread->Tcb.BasePriority;
@@ -1514,10 +1583,12 @@ ExpQuerySystemProcessInformation(
                     if (Extended)
                     {
                         ThreadInfoEx = (PSYSTEM_EXTENDED_THREAD_INFORMATION)ThreadInfo;
-                        ThreadInfoEx->StackBase = CurrentThread->Tcb.StackBase;
-                        ThreadInfoEx->StackLimit = (PVOID)CurrentThread->Tcb.StackLimit;
+                        ThreadInfoEx->StackBase = ShowAddresses ? CurrentThread->Tcb.StackBase : NULL;
+                        ThreadInfoEx->StackLimit = ShowAddresses ? (PVOID)CurrentThread->Tcb.StackLimit : NULL;
                         ThreadInfoEx->Win32StartAddress = (CurrentThread->Win32StartAddress ?
                             CurrentThread->Win32StartAddress : (PVOID)CurrentThread->StartAddress);
+                        if (!ShowAddresses)
+                            ThreadInfoEx->Win32StartAddress = ExpUserAddressOnly(ThreadInfoEx->Win32StartAddress);
                         ThreadInfoEx->TebBase = CurrentThread->Tcb.Teb;
                     }
 
@@ -1604,7 +1675,7 @@ Skip:
 /* Class 5 - Process Information */
 QSI_DEF(SystemProcessInformation)
 {
-    return ExpQuerySystemProcessInformation(Buffer, Size, ReqSize, FALSE);
+    return ExpQuerySystemProcessInformation(Buffer, Size, ReqSize, FALSE, FALSE, 0);
 }
 
 /* Class 6 - Call Count Information */
@@ -1736,7 +1807,7 @@ QSI_DEF(SystemModuleInformation)
 {
     NTSTATUS Status;
     PRTL_PROCESS_MODULES Modules = NULL;
-    ULONG Needed = 0, Capacity = 0, Tries;
+    ULONG Needed = 0, Capacity = 0, Tries, Index, Count;
 
     /*
      * The list is walked under the module list resource into a kernel buffer, and the result
@@ -1778,6 +1849,14 @@ QSI_DEF(SystemModuleInformation)
 
     *ReqSize = Needed;
     if (Size < Needed && NT_SUCCESS(Status)) Status = STATUS_INFO_LENGTH_MISMATCH;
+
+    if (Modules && Capacity >= FIELD_OFFSET(RTL_PROCESS_MODULES, Modules) && !ExpCallerSeesKernelAddresses())
+    {
+        Count = min(Modules->NumberOfModules,
+                    (Capacity - FIELD_OFFSET(RTL_PROCESS_MODULES, Modules)) / sizeof(RTL_PROCESS_MODULE_INFORMATION));
+        for (Index = 0; Index < Count; Index++)
+            Modules->Modules[Index].ImageBase = NULL;
+    }
 
     /* Copy out with no lock held; the dispatcher's handler turns a fault into a status */
     _SEH2_TRY
@@ -1829,6 +1908,7 @@ QSI_DEF(SystemNonPagedPoolInformation)
 QSI_DEF(SystemHandleInformation)
 {
     PSYSTEM_HANDLE_INFORMATION HandleInformation;
+    BOOLEAN ShowAddresses = ExpCallerSeesKernelAddresses();
     PLIST_ENTRY NextTableEntry;
     ULONG TableBucket;
     PHANDLE_TABLE HandleTable;
@@ -1919,7 +1999,7 @@ QSI_DEF(SystemHandleInformation)
                         HandleInformation->Handles[Index].HandleValue =
                             (ULONG_PTR)Handle.GenericHandleOverlay;
 
-                        HandleInformation->Handles[Index].Object = &ObjectHeader->Body;
+                        HandleInformation->Handles[Index].Object = ShowAddresses ? &ObjectHeader->Body : NULL;
 
                         HandleInformation->Handles[Index].GrantedAccess =
                             HandleTableEntry->GrantedAccess & ~ObpAccessProtectCloseBit;
@@ -2490,13 +2570,25 @@ SSI_DEF(SystemExtendServiceTableInformation)
                                       sizeof(Win32kName));
     }
 
-    /* Load the image */
-    Status = MmLoadSystemImage((PUNICODE_STRING)Buffer,
-                               NULL,
-                               NULL,
-                               0,
-                               (PVOID)&ModuleObject,
-                               &ImageBase);
+    /* Load the image (LiberNT fallback boot: an unconfirmed swap of win32k loads from its .old) */
+    {
+        UNICODE_STRING OldImage;
+        PUNICODE_STRING Name = (PUNICODE_STRING)Buffer;
+
+        if (IopS1OldFileName(Name, &OldImage))
+        {
+            DPRINT1("Fallback boot: loading '%wZ'\n", &OldImage);
+            Name = &OldImage;
+        }
+        Status = MmLoadSystemImage(Name,
+                                   NULL,
+                                   NULL,
+                                   0,
+                                   (PVOID)&ModuleObject,
+                                   &ImageBase);
+        if (Name == &OldImage)
+            ExFreePool(OldImage.Buffer);
+    }
 
     if (Status == STATUS_IMAGE_ALREADY_LOADED) return STATUS_SUCCESS;
     if (!NT_SUCCESS(Status)) return Status;
@@ -2920,9 +3012,25 @@ SSI_DEF(SystemVerifierThunkExtend)
 /* Class 53 - A session's processes */
 QSI_DEF(SystemSessionProcessInformation)
 {
-    /* FIXME */
-    DPRINT1("NtQuerySystemInformation - SystemSessionProcessInformation not implemented\n");
-    return STATUS_NOT_IMPLEMENTED;
+    SYSTEM_SESSION_PROCESS_INFORMATION Info;
+
+    /* A short outer structure reports the size it needs (Win11) */
+    *ReqSize = sizeof(SYSTEM_SESSION_PROCESS_INFORMATION);
+    if (Size < sizeof(SYSTEM_SESSION_PROCESS_INFORMATION))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    /*
+     * One read of the caller's structure; NtQuerySystemInformation probed it and its SEH
+     * frame catches a fault here and in the inner probe below. The inner buffer is the
+     * caller's too, so it gets its own probe, at ULONG alignment as on Win11.
+     * Win11 applies no privilege check for another session id, and an unknown id gives
+     * an empty list (STATUS_SUCCESS, ReturnLength 0).
+     */
+    RtlCopyMemory(&Info, Buffer, sizeof(Info));
+    if (ExGetPreviousMode() != KernelMode)
+        ProbeForWrite(Info.Buffer, Info.SizeOfBuf, TYPE_ALIGNMENT(ULONG));
+
+    return ExpQuerySystemProcessInformation(Info.Buffer, Info.SizeOfBuf, ReqSize, FALSE, TRUE, Info.SessionId);
 }
 
 /* Class 54 - Load & map in system space */
@@ -2989,7 +3097,7 @@ QSI_DEF(SystemPrefetcherInformation)
 /* Class 57 - Extended process information */
 QSI_DEF(SystemExtendedProcessInformation)
 {
-    return ExpQuerySystemProcessInformation(Buffer, Size, ReqSize, TRUE);
+    return ExpQuerySystemProcessInformation(Buffer, Size, ReqSize, TRUE, FALSE, 0);
 }
 
 /* Class 58 - Recommended shared data alignment */
@@ -3134,6 +3242,7 @@ QSI_DEF(SystemEmulationProcessorInformation)
 QSI_DEF(SystemExtendedHandleInformation)
 {
     PSYSTEM_HANDLE_INFORMATION_EX HandleInformation;
+    BOOLEAN ShowAddresses = ExpCallerSeesKernelAddresses();
     PLIST_ENTRY NextTableEntry;
     ULONG TableBucket;
     PHANDLE_TABLE HandleTable;
@@ -3224,7 +3333,7 @@ QSI_DEF(SystemExtendedHandleInformation)
                         HandleInformation->Handles[Index].HandleValue =
                             (USHORT)(ULONG_PTR) Handle.GenericHandleOverlay;
 
-                        HandleInformation->Handles[Index].Object = &ObjectHeader->Body;
+                        HandleInformation->Handles[Index].Object = ShowAddresses ? &ObjectHeader->Body : NULL;
 
                         HandleInformation->Handles[Index].GrantedAccess =
                             HandleTableEntry->GrantedAccess & ~ObpAccessProtectCloseBit;
@@ -3818,11 +3927,120 @@ QSI_DEF(SystemFirmwareTableInformation)
     return Status;
 }
 
+/*
+ * Fill one RTL_PROCESS_MODULE_INFORMATION_EX entry. BaseInfo is exactly what
+ * class 11 returns for the same entry. The checksum, time stamp and preferred
+ * base come from the image's own PE headers: in a kernel-mode loader entry
+ * TimeDateStamp shares its storage with LoadedImports, and CheckSum is only
+ * filled in by the boot loader, so neither field can be trusted here.
+ */
+static
+NTSTATUS
+ExpConvertLdrModuleToRtlModuleEx(
+    _In_ ULONG ModuleCount,
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry,
+    _Out_ PRTL_PROCESS_MODULE_INFORMATION_EX ModuleInfo)
+{
+    PIMAGE_NT_HEADERS NtHeaders;
+    NTSTATUS Status;
+
+    Status = ExpConvertLdrModuleToRtlModule(ModuleCount, LdrEntry, &ModuleInfo->BaseInfo);
+
+    ModuleInfo->ImageCheckSum = 0;
+    ModuleInfo->TimeDateStamp = 0;
+    ModuleInfo->DefaultBase = NULL;
+    NtHeaders = RtlImageNtHeader(LdrEntry->DllBase);
+    if (NtHeaders)
+    {
+        ModuleInfo->ImageCheckSum = NtHeaders->OptionalHeader.CheckSum;
+        ModuleInfo->TimeDateStamp = NtHeaders->FileHeader.TimeDateStamp;
+        ModuleInfo->DefaultBase = (PVOID)(ULONG_PTR)NtHeaders->OptionalHeader.ImageBase;
+    }
+    return Status;
+}
+
+/*
+ * Walk one loader list for class 77. Entries are written back to back and
+ * chained by NextOffset; the last entry written has NextOffset 0. RequiredLength
+ * always grows by one entry per module, so a short buffer still learns the
+ * size it needs.
+ */
+static
+VOID
+ExpQueryModuleInformationExList(
+    _In_ PLIST_ENTRY ListHead,
+    _Inout_ PULONG ModuleCount,
+    _Inout_ PULONG RequiredLength,
+    _In_ ULONG Length,
+    _Inout_ PRTL_PROCESS_MODULE_INFORMATION_EX *ModuleInfo,
+    _Inout_ PRTL_PROCESS_MODULE_INFORMATION_EX *LastWritten,
+    _Inout_ PNTSTATUS Status)
+{
+    PLIST_ENTRY NextEntry;
+
+    for (NextEntry = ListHead->Flink; NextEntry != ListHead; NextEntry = NextEntry->Flink)
+    {
+        PLDR_DATA_TABLE_ENTRY LdrEntry = CONTAINING_RECORD(NextEntry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+
+        *RequiredLength += sizeof(RTL_PROCESS_MODULE_INFORMATION_EX);
+        if (Length >= *RequiredLength)
+        {
+            NTSTATUS One = ExpConvertLdrModuleToRtlModuleEx(*ModuleCount, LdrEntry, *ModuleInfo);
+
+            /* A path cut to fit FullPathName (STATUS_BUFFER_OVERFLOW) is still
+             * a complete entry, as in class 11. */
+            if (!NT_SUCCESS(One) && One != STATUS_BUFFER_OVERFLOW && NT_SUCCESS(*Status))
+                *Status = One;
+            (*ModuleInfo)->NextOffset = sizeof(RTL_PROCESS_MODULE_INFORMATION_EX);
+            *LastWritten = *ModuleInfo;
+            (*ModuleInfo)++;
+        }
+        else
+        {
+            *Status = STATUS_INFO_LENGTH_MISMATCH;
+        }
+        (*ModuleCount)++;
+    }
+}
+
 /* Class 77 - Extended module information */
 QSI_DEF(SystemModuleInformationEx)
 {
-    /* For now return STATUS_INVALID_INFO_CLASS to avoid crashing in wine tests */
-    return STATUS_INVALID_INFO_CLASS;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG ModuleCount = 0;
+    ULONG RequiredLength = 0;
+    PRTL_PROCESS_MODULE_INFORMATION_EX ModuleInfo = (PRTL_PROCESS_MODULE_INFORMATION_EX)Buffer;
+    PRTL_PROCESS_MODULE_INFORMATION_EX LastWritten = NULL;
+
+    /* Same lists, same order and same lock as class 11. The caller's buffer is
+     * written under the lock, so release it even if a write faults. */
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&PsLoadedModuleResource, TRUE);
+    _SEH2_TRY
+    {
+        ExpQueryModuleInformationExList(&PsLoadedModuleList, &ModuleCount, &RequiredLength, Size,
+                                        &ModuleInfo, &LastWritten, &Status);
+        ExpQueryModuleInformationExList(&MmLoadedUserImageList, &ModuleCount, &RequiredLength, Size,
+                                        &ModuleInfo, &LastWritten, &Status);
+        if (LastWritten)
+            LastWritten->NextOffset = 0;
+    }
+    _SEH2_FINALLY
+    {
+        ExReleaseResourceLite(&PsLoadedModuleResource);
+        KeLeaveCriticalRegion();
+    }
+    _SEH2_END;
+
+    /* No module at all still needs room for one entry */
+    if (RequiredLength == 0)
+    {
+        RequiredLength = sizeof(RTL_PROCESS_MODULE_INFORMATION_EX);
+        if (Size < RequiredLength)
+            Status = STATUS_INFO_LENGTH_MISMATCH;
+    }
+    *ReqSize = RequiredLength;
+    return Status;
 }
 
 /* Class 105 - Processor Brand String */
@@ -4232,7 +4450,11 @@ NtQuerySystemInformation(
         SystemInformationClass = (SYSTEM_INFORMATION_CLASS)((ULONG_PTR)SystemInformationClass &
             KiSpeculationIndexMask(SystemInformationClass, MAX_SYSTEM_INFO_CLASS));
 
-        if (SystemInformationClass == SystemProcessIdInformation)
+        if (ExpIsRestrictedClass(SystemInformationClass) && ExpIsRestrictedCaller())
+        {
+            Status = STATUS_ACCESS_DENIED;
+        }
+        else if (SystemInformationClass == SystemProcessIdInformation)
         {
             Status = ExpQueryProcessIdInformation(SystemInformation,
                                                   SystemInformationLength,

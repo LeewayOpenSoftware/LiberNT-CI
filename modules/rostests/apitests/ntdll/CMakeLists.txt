@@ -55,6 +55,7 @@ set(ALPC_SOURCE
     TpAlpc.c)
 
 list(APPEND SOURCE
+    ApiSetMap.c
     AppendOnlyWrite.c
     BootLog.c
     DbgPrintEx.c
@@ -69,25 +70,32 @@ list(APPEND SOURCE
     LdrEnumResources.c
     LdrFindResource_U.c
     LdrForwarderPath.c
+    LdrFindResourceEx_U.c
     LdrGetDllHandleByName.c
     LdrInitLoaderLock.c
     LdrLoadDll.c
     LdrQueryProcessModuleInformation.c
+    Breakpoint.c
+    ExceptionLoaderList.c
+    FastFail.c
     load_notifications.c
     locale.c
     memmove.c
     memset.c
+    IoCounters.c
     MemoryAccounting.c
     NtAcceptConnectPort.c
     NtAccessCheck.c
     NtAccessCheckByType.c
     NtAccessCheckByTypeResultList.c
+    NtAddAtomEx.c
     NtAdjustGroupsToken.c
     NtAdjustPrivilegesToken.c
     NtAllocateVirtualMemory.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
     NtCreateFile.c
+    NtCreateDirectoryObjectEx.c
     NtCreateKey.c
     NtCreateKeyCached.c
     NtCreateProfile.c
@@ -97,13 +105,16 @@ list(APPEND SOURCE
     NtCreateThread.c
     NtCreateUserProcess.c
     NtDeleteKey.c
+    NtDeleteFile.c
     NtDuplicateObject.c
     NtDuplicateToken.c
     NtFilterToken.c
+    NtFlushInstructionCache.c
     NtFreeVirtualMemory.c
     NtGetNextProcess.c
     NtGetCurrentProcessorNumberEx.c
     NtImpersonateAnonymousToken.c
+    NtInitializeRegistry.c
     NtLoadUnloadKey.c
     NtMapViewOfSection.c
     NtMapViewOfSection_ImageZeroBits.c
@@ -120,9 +131,12 @@ list(APPEND SOURCE
     NtOpenKeyEx.c
     NtOpenProcessToken.c
     NtOpenThreadToken.c
+    NtPowerInformation.c
     NtProtectVirtualMemory.c
     NtOpenMaximumAllowed.c
     ObTraverse.c
+    NtOpenFileBackupIntent.c
+    NtQueryAttributesFile.c
     NtQueryInformationFile.c
     NtQueryDirectoryFile.c
     NtQueryInformationProcess.c
@@ -133,16 +147,20 @@ list(APPEND SOURCE
     NtQueryObjectName.c
     NtQueryOpenSubKeys.c
     NtQuerySection.c
+    NtQuerySecurityObject.c
     NtQuerySystemEnvironmentValue.c
     NtQuerySystemInformation.c
+    NtQuerySystemMemoryInformation.c
     NtQueryValueKey.c
     NtQueryVolumeInformationFile.c
     VolumeDeviceOpen.c
     NtRaiseException.c
     NtReadFile.c
+    NtReadFileLockWait.c
     NtSaveKey.c
     NtSetDefaultLocale.c
     NtSetInformationFile.c
+    NtSetInformationSymbolicLink.c
     NtSetInformationProcess.c
     NtSetInformationThread.c
     NtSetInformationToken.c
@@ -153,6 +171,7 @@ list(APPEND SOURCE
     NtUnloadDriver.c
     NtWnfState.c
     NtWriteFile.c
+    NtWriteFileNonCached.c
     NtdllDefWindowProc.c
     probelib.c
     RtlAllocateHeap.c
@@ -163,6 +182,12 @@ list(APPEND SOURCE
     RtlComputePrivatizedDllName_U.c
     RtlConditionVariable.c
     RtlCopyMappedMemory.c
+    RtlConvertLCIDToString.c
+    RtlConvertUiListToApiList.c
+    RtlCreateAndSetSD.c
+    RtlMultiAppendUnicodeStringBuffer.c
+    RtlSetEnvironmentStrings.c
+    RtlSetEnvironmentVar.c
     RtlCreateServiceSid.c
     RtlCriticalSection.c
     RtlCurrentTransaction.c
@@ -172,6 +197,7 @@ list(APPEND SOURCE
     ProcessPoolQuota.c
     ProcessUserModeIopl.c
     ObjectQuotaLimit.c
+    ObHandleRace.c
     LinkReparseLimit.c
     RtlWnfAndSqm.c
     WinSqmSession.c
@@ -197,6 +223,7 @@ list(APPEND SOURCE
     RtlGetThreadErrorMode.c
     RtlGetUnloadEventTrace.c
     RtlTryAcquirePebLock.c
+    Unwind.c
     RtlHandle.c
     RtlHeapDecommit.c
     RtlHeapFreeCoalesce.c
@@ -206,6 +233,7 @@ list(APPEND SOURCE
     RtlIsNameLegalDOS8Dot3.c
     RtlLocale.c
     RtlMemoryStream.c
+    RtlMapSecurityErrorToNtStatus.c
     PfxPrefixTable.c
     RtlAddressInSectionTable.c
     RtlCompareAltitudes.c
@@ -219,6 +247,7 @@ list(APPEND SOURCE
     RtlpApplyLengthFunction.c
     RtlpEnsureBufferSize.c
     RtlQueryEnvironmentVariable.c
+    RtlQueryRegistryValues.c
     RtlQueryEnvironmentVariable_U.c
     RtlQueryTimeZoneInfo.c
     RtlReAllocateHeap.c
@@ -241,6 +270,8 @@ list(APPEND SOURCE
     StackOverflow.c
     StackProbe.c
     SystemInfo.c
+    SystemSessionProcessInformation.c
+    SystemTimeAtBoot.c
     Timer.c
     UserHiveLinks.c
     precomp.h)
@@ -258,7 +289,7 @@ if(ARCH STREQUAL "i386")
         i386/NtCreateThread.S
     )
 elseif(ARCH STREQUAL "amd64")
-    list(APPEND SOURCE NullGsSelector.c RtlRestoreContextConsolidate.c RtlVirtualUnwindFragment.c RtlVirtualUnwindTailJump.c SyscallStub.c x87Exception.c)
+    list(APPEND SOURCE NullGsSelector.c RtlInitializeContext.c RtlRestoreContextConsolidate.c RtlVirtualUnwindFragment.c RtlVirtualUnwindTailJump.c SyscallStub.c x87Exception.c)
     add_asm_files(ntdll_apitest_asm
         ../crt/amd64/setjmp_helper.s
         amd64/NtContinue.S

@@ -10,6 +10,33 @@
 
 #include "precomp.h"
 
+/* Q8: msv1_0 delay-imports lsasrv; lsasrv extends the user's DPAPI credhist
+ * and re-encrypts the master keys after a successful password change. */
+NTSTATUS
+NTAPI
+LsapDpapiOnPasswordChange(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_reads_bytes_(20) const UCHAR *OldDigest,
+    _In_reads_bytes_(20) const UCHAR *NewDigest);
+
+static
+VOID
+MsvpNotifyDpapiPasswordChange(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_ PUNICODE_STRING OldPassword,
+    _In_ PUNICODE_STRING NewPassword,
+    _In_reads_bytes_(MSV1_0_OWF_PASSWORD_LENGTH) const UCHAR *NewNtOwf);
+
+static
+VOID
+MsvpRefreshCredentialsForAccount(
+    _In_ PUNICODE_STRING AccountName,
+    _In_ PUNICODE_STRING DomainName,
+    _In_reads_bytes_(MSV1_0_OWF_PASSWORD_LENGTH) const UCHAR *NtOwf,
+    _In_reads_bytes_(20) const UCHAR *DpapiDigest);
+
 WINE_DEFAULT_DEBUG_CHANNEL(msv1_0);
 
 typedef struct _LSA_TOKEN_INFORMATION_V1
@@ -578,13 +605,6 @@ done:
 
 
 static
-VOID
-MsvpRefreshNtOwfCredential(
-    _In_ PUNICODE_STRING AccountName,
-    _In_ PUNICODE_STRING DomainName,
-    _In_reads_bytes_(MSV1_0_OWF_PASSWORD_LENGTH) const UCHAR *NtOwf);
-
-static
 NTSTATUS
 MsvpChangePasswordWorker(IN PLSA_CLIENT_REQUEST ClientRequest,
                    IN PVOID ProtocolSubmitBuffer,
@@ -732,9 +752,13 @@ MsvpChangePasswordWorker(IN PLSA_CLIENT_REQUEST ClientRequest,
     if (!NT_SUCCESS(Status))
         TRACE("SamrUnicodeChangePasswordUser2 failed (Status %08lx)\n", Status);
     else
-        MsvpRefreshNtOwfCredential(&RequestBuffer->AccountName,
-                                   &RequestBuffer->DomainName,
-                                   (const UCHAR *)&NewNtPassword);
+    {
+        MsvpNotifyDpapiPasswordChange(&RequestBuffer->DomainName,
+                                      &RequestBuffer->AccountName,
+                                      &RequestBuffer->OldPassword,
+                                      &RequestBuffer->NewPassword,
+                                      (const UCHAR *)&NewNtPassword);
+    }
 
 done:
     RtlSecureZeroMemory(&PasswordBuffer, sizeof(PasswordBuffer));
@@ -1324,16 +1348,66 @@ static ULONG MsvAuthenticationPackageId = 0;
  */
 #define MSV1_0_DPAPI_PRIMARY_KEY "Primary"
 
+/* SHA-1 of the UTF-16 password: the DPAPI pre-key digest (a blank password hashes zero bytes, as on Windows). */
+static
+BOOLEAN
+MsvpHashPasswordForDpapi(
+    _In_ PUNICODE_STRING Password,
+    _Out_writes_bytes_(20) UCHAR *Digest)
+{
+    HCRYPTPROV Provider = 0;
+    HCRYPTHASH Hash = 0;
+    DWORD DigestLength = 20;
+    BOOLEAN Ok;
+
+    Ok = CryptAcquireContextW(&Provider, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT) &&
+         CryptCreateHash(Provider, CALG_SHA1, 0, 0, &Hash) &&
+         CryptHashData(Hash,
+                       Password->Length ? (const BYTE *)Password->Buffer : (const BYTE *)L"",
+                       Password->Length, 0) &&
+         CryptGetHashParam(Hash, HP_HASHVAL, Digest, &DigestLength, 0) &&
+         DigestLength == 20;
+
+    if (Hash != 0)
+        CryptDestroyHash(Hash);
+    if (Provider != 0)
+        CryptReleaseContext(Provider, 0);
+    return Ok;
+}
+
+/* Q8/C4: the password changed, so lsasrv extends the credhist chain and
+ * re-encrypts the user's master keys, and every live session of the account
+ * gets the new credentials. Digests only, never the passwords. */
+static
+VOID
+MsvpNotifyDpapiPasswordChange(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_ PUNICODE_STRING OldPassword,
+    _In_ PUNICODE_STRING NewPassword,
+    _In_reads_bytes_(MSV1_0_OWF_PASSWORD_LENGTH) const UCHAR *NewNtOwf)
+{
+    UCHAR OldDigest[20];
+    UCHAR NewDigest[20];
+
+    if (MsvpHashPasswordForDpapi(OldPassword, OldDigest) &&
+        MsvpHashPasswordForDpapi(NewPassword, NewDigest))
+    {
+        MsvpRefreshCredentialsForAccount(AccountName, DomainName, NewNtOwf, NewDigest);
+        LsapDpapiOnPasswordChange(DomainName, AccountName, OldDigest, NewDigest);
+    }
+
+    RtlSecureZeroMemory(OldDigest, sizeof(OldDigest));
+    RtlSecureZeroMemory(NewDigest, sizeof(NewDigest));
+}
+
 static
 VOID
 MsvpStoreDpapiCredential(
     _In_ PLUID LogonId,
     _In_ PUNICODE_STRING Password)
 {
-    HCRYPTPROV Provider = 0;
-    HCRYPTHASH Hash = 0;
-    BYTE Digest[20];
-    DWORD DigestLength = sizeof(Digest);
+    UCHAR Digest[20];
     LSA_STRING KeyValue;
     LSA_STRING Credential;
     NTSTATUS Status;
@@ -1345,21 +1419,10 @@ MsvpStoreDpapiCredential(
         return;
     }
 
-    if (!CryptAcquireContextW(&Provider, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT))
-    {
-        TRACE("CryptAcquireContextW failed (Error %lu)\n", GetLastError());
-        return;
-    }
-
-    /* A blank password hashes zero bytes, as on Windows; the pointer only has to be non-NULL for CryptHashData. */
-    if (!CryptCreateHash(Provider, CALG_SHA1, 0, 0, &Hash) ||
-        !CryptHashData(Hash, Password->Length ? (const BYTE *)Password->Buffer : (const BYTE *)L"",
-                       Password->Length, 0) ||
-        !CryptGetHashParam(Hash, HP_HASHVAL, Digest, &DigestLength, 0) ||
-        DigestLength != sizeof(Digest))
+    if (!MsvpHashPasswordForDpapi(Password, Digest))
     {
         TRACE("SHA-1 of the logon password failed (Error %lu)\n", GetLastError());
-        goto done;
+        return;
     }
 
     RtlInitString(&KeyValue, MSV1_0_DPAPI_PRIMARY_KEY);
@@ -1374,11 +1437,6 @@ MsvpStoreDpapiCredential(
     if (!NT_SUCCESS(Status))
         TRACE("AddCredential failed (Status 0x%08lx)\n", Status);
 
-done:
-    if (Hash != 0)
-        CryptDestroyHash(Hash);
-    if (Provider != 0)
-        CryptReleaseContext(Provider, 0);
     RtlSecureZeroMemory(Digest, sizeof(Digest));
 }
 
@@ -1776,50 +1834,181 @@ done:
 /* After a password change by the session's own user, its stored OWF follows the new password */
 static
 VOID
-MsvpRefreshNtOwfCredential(
-    _In_ PUNICODE_STRING AccountName,
-    _In_ PUNICODE_STRING DomainName,
-    _In_reads_bytes_(MSV1_0_OWF_PASSWORD_LENGTH) const UCHAR *NtOwf)
+MsvpReplaceSessionCredential(
+    _In_ PLUID LogonId,
+    _In_ PCSTR KeyName,
+    _In_reads_bytes_(Length) const UCHAR *Data,
+    _In_ ULONG Length)
 {
-    SECPKG_CLIENT_INFO ClientInfo;
-    PLOGON_LIST_ENTRY LogonEntry;
-    LSA_STRING KeyValue, Credential = { 0, 0, NULL };
+    LSA_STRING KeyValue, Credential = {0, 0, NULL};
     ULONG QueryContext = 0, KeyLength;
-    BOOLEAN Refresh = FALSE;
 
-    if (LsaGetClientInfo == NULL || DispatchTable.AddCredential == NULL ||
-        !NT_SUCCESS(LsaGetClientInfo(&ClientInfo)) ||
-        ClientInfo.ImpersonationLevel < SecurityImpersonation)
-    {
-        return;
-    }
-
-    RtlAcquireResourceShared(&LogonListResource, TRUE);
-    LogonEntry = GetLogonByLogonId(&ClientInfo.LogonId);
-    if (LogonEntry != NULL &&
-        RtlEqualUnicodeString(&LogonEntry->UserName, AccountName, TRUE) &&
-        (DomainName->Length == 0 ||
-         RtlEqualUnicodeString(&LogonEntry->LogonDomainName, DomainName, TRUE) ||
-         RtlEqualUnicodeString(&LogonEntry->LogonServer, DomainName, TRUE)))
-    {
-        Refresh = TRUE;
-    }
-    RtlReleaseResource(&LogonListResource);
-
-    /* Only a session that already holds an OWF gets the new one */
-    RtlInitString(&KeyValue, MSV1_0_NTOWF_KEY);
-    if (!Refresh ||
-        !NT_SUCCESS(DispatchTable.GetCredentials(&ClientInfo.LogonId, MsvAuthenticationPackageId,
-                                                 &QueryContext, FALSE, &KeyValue, &KeyLength, &Credential)))
+    /* Only a session that already holds the credential gets the new one. */
+    RtlInitString(&KeyValue, KeyName);
+    if (!NT_SUCCESS(DispatchTable.GetCredentials(LogonId, MsvAuthenticationPackageId,
+                                                 &QueryContext, FALSE, &KeyValue,
+                                                 &KeyLength, &Credential)))
     {
         return;
     }
     RtlSecureZeroMemory(Credential.Buffer, Credential.MaximumLength);
     DispatchTable.FreeLsaHeap(Credential.Buffer);
 
-    Credential.Buffer = (PCHAR)NtOwf;
-    Credential.Length = Credential.MaximumLength = MSV1_0_OWF_PASSWORD_LENGTH;
-    DispatchTable.AddCredential(&ClientInfo.LogonId, MsvAuthenticationPackageId, &KeyValue, &Credential);
+    Credential.Buffer = (PCHAR)Data;
+    Credential.Length = Credential.MaximumLength = (USHORT)Length;
+    DispatchTable.AddCredential(LogonId, MsvAuthenticationPackageId, &KeyValue, &Credential);
+}
+
+/* C4: after a password change, every logon session of the account keeps
+ * working: refresh the cached NTOWF and the DPAPI pre-key ("Primary") in all
+ * of them, not just the caller's (the Ctrl+Alt+Del caller is winlogon, not
+ * the user). Matching is by account name, the key msv1_0's logon list keeps. */
+static
+VOID
+MsvpRefreshCredentialsForAccount(
+    _In_ PUNICODE_STRING AccountName,
+    _In_ PUNICODE_STRING DomainName,
+    _In_reads_bytes_(MSV1_0_OWF_PASSWORD_LENGTH) const UCHAR *NtOwf,
+    _In_reads_bytes_(20) const UCHAR *DpapiDigest)
+{
+    LUID Sessions[128];
+    ULONG SessionCount = 0, Index;
+    PLIST_ENTRY CurrentEntry;
+
+    if (DispatchTable.AddCredential == NULL || DispatchTable.GetCredentials == NULL)
+        return;
+
+    RtlAcquireResourceShared(&LogonListResource, TRUE);
+    CurrentEntry = LogonListHead.Flink;
+    while (CurrentEntry != &LogonListHead && SessionCount < ARRAYSIZE(Sessions))
+    {
+        PLOGON_LIST_ENTRY LogonEntry = CONTAINING_RECORD(CurrentEntry,
+                                                         LOGON_LIST_ENTRY,
+                                                         ListEntry);
+        if (RtlEqualUnicodeString(&LogonEntry->UserName, AccountName, TRUE) &&
+            (DomainName->Length == 0 ||
+             RtlEqualUnicodeString(&LogonEntry->LogonDomainName, DomainName, TRUE) ||
+             RtlEqualUnicodeString(&LogonEntry->LogonServer, DomainName, TRUE)))
+        {
+            Sessions[SessionCount] = LogonEntry->LogonId;
+            SessionCount++;
+        }
+        CurrentEntry = CurrentEntry->Flink;
+    }
+    RtlReleaseResource(&LogonListResource);
+    if (CurrentEntry != &LogonListHead)
+        TRACE("MsvpRefreshCredentialsForAccount: more than %u sessions, capping\n",
+              ARRAYSIZE(Sessions));
+
+    for (Index = 0; Index < SessionCount; Index++)
+    {
+        MsvpReplaceSessionCredential(&Sessions[Index], MSV1_0_NTOWF_KEY,
+                                     NtOwf, MSV1_0_OWF_PASSWORD_LENGTH);
+        MsvpReplaceSessionCredential(&Sessions[Index], MSV1_0_DPAPI_PRIMARY_KEY,
+                                     DpapiDigest, 20);
+    }
+}
+
+/*
+ * WoW64 support: a 32-bit client builds MSV1_0_INTERACTIVE_LOGON with
+ * 32-bit UNICODE_STRINGs. Detect such clients and convert the submit
+ * buffer to the native layout; every client-supplied offset and length
+ * is bounded against the submit buffer size.
+ */
+typedef struct _MSV1_0_INTERACTIVE_LOGON32
+{
+    MSV1_0_LOGON_SUBMIT_TYPE MessageType;
+    UNICODE_STRING32 LogonDomainName;
+    UNICODE_STRING32 UserName;
+    UNICODE_STRING32 Password;
+} MSV1_0_INTERACTIVE_LOGON32, *PMSV1_0_INTERACTIVE_LOGON32;
+
+
+static
+NTSTATUS
+MsvQueryClientWow64(
+    _Out_ PBOOLEAN ClientWow64)
+{
+    SECPKG_CLIENT_INFO ClientInfo;
+    NTSTATUS Status;
+
+    /* The width verdict is lsasrv's per-connection state, carried in
+       SECPKG_CLIENT_INFO.ClientFlags; never a client flag, never a PID
+       lookup. Fail closed when the source is unavailable. */
+    *ClientWow64 = FALSE;
+
+    if (LsaGetClientInfo == NULL)
+        return STATUS_INTERNAL_ERROR;
+
+    Status = LsaGetClientInfo(&ClientInfo);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *ClientWow64 = (ClientInfo.ClientFlags & SECPKG_CLIENT_FLAG_WOW64) != 0;
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+MsvConvertString32(
+    _In_ const UNICODE_STRING32 *Source,
+    _In_ ULONG Base32,
+    _In_ PVOID Buffer,
+    _In_ ULONG BufferSize,
+    _Out_ PUNICODE_STRING Target)
+{
+    ULONG Offset;
+
+    Target->Length = Source->Length;
+    Target->MaximumLength = Source->Length;
+
+    if (Source->Length == 0)
+    {
+        Target->Buffer = NULL;
+        return STATUS_SUCCESS;
+    }
+
+    if (Source->Buffer < Base32)
+        return STATUS_INVALID_PARAMETER;
+
+    Offset = Source->Buffer - Base32;
+    if ((Offset > BufferSize) || (Source->Length > BufferSize - Offset))
+        return STATUS_INVALID_PARAMETER;
+
+    Target->Buffer = (PWCH)((ULONG_PTR)Buffer + Offset);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+MsvConvertLogonInfo32(
+    _In_ PVOID Buffer,
+    _In_ PVOID ClientBufferBase,
+    _In_ ULONG SubmitBufferSize,
+    _Out_ PMSV1_0_INTERACTIVE_LOGON Converted)
+{
+    PMSV1_0_INTERACTIVE_LOGON32 Info32 = (PMSV1_0_INTERACTIVE_LOGON32)Buffer;
+    ULONG Base32 = (ULONG)(ULONG_PTR)ClientBufferBase;
+    NTSTATUS Status;
+
+    if (SubmitBufferSize < sizeof(*Info32))
+        return STATUS_INVALID_PARAMETER;
+
+    Converted->MessageType = Info32->MessageType;
+
+
+    Status = MsvConvertString32(&Info32->LogonDomainName, Base32, Buffer, SubmitBufferSize,
+                                &Converted->LogonDomainName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = MsvConvertString32(&Info32->UserName, Base32, Buffer, SubmitBufferSize,
+                                &Converted->UserName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return MsvConvertString32(&Info32->Password, Base32, Buffer, SubmitBufferSize,
+                              &Converted->Password);
 }
 
 /*
@@ -2010,15 +2199,38 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         PlainNetwork)
     {
         PMSV1_0_INTERACTIVE_LOGON LogonInfo;
+        MSV1_0_INTERACTIVE_LOGON LogonInfoStorage;
+        BOOLEAN ClientWow64;
         ULONG_PTR PtrOffset;
 
-        if (SubmitBufferSize < sizeof(MSV1_0_INTERACTIVE_LOGON))
+        /* Fail closed when the client width cannot be determined: parsing a
+           32-bit buffer with the native fix-ups has no bounds. */
+        Status = MsvQueryClientWow64(&ClientWow64);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        if (SubmitBufferSize < (ClientWow64 ? sizeof(MSV1_0_INTERACTIVE_LOGON32) :
+                                              sizeof(MSV1_0_INTERACTIVE_LOGON)))
         {
             ERR("Invalid SubmitBufferSize %lu\n", SubmitBufferSize);
             return STATUS_INVALID_PARAMETER;
         }
 
         LogonInfo = (PMSV1_0_INTERACTIVE_LOGON)ProtocolSubmitBuffer;
+
+        if (ClientWow64)
+        {
+            Status = MsvConvertLogonInfo32(ProtocolSubmitBuffer,
+                                           ClientBufferBase,
+                                           SubmitBufferSize,
+                                           &LogonInfoStorage);
+            if (!NT_SUCCESS(Status))
+            {
+                ERR("Invalid WoW64 submit buffer\n");
+                return Status;
+            }
+            LogonInfo = &LogonInfoStorage;
+        }
 
         if (LogonInfo->MessageType != MsV1_0InteractiveLogon &&
             LogonInfo->MessageType != MsV1_0WorkstationUnlockLogon)
@@ -2047,7 +2259,8 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         if (LogonInfo->LogonDomainName.Length)
         {
             // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
-            LogonInfo->LogonDomainName.Buffer = FIXUP_POINTER(LogonInfo->LogonDomainName.Buffer, PtrOffset);
+            if (!ClientWow64)
+                LogonInfo->LogonDomainName.Buffer = FIXUP_POINTER(LogonInfo->LogonDomainName.Buffer, PtrOffset);
             LogonInfo->LogonDomainName.MaximumLength = LogonInfo->LogonDomainName.Length;
         }
         else
@@ -2061,7 +2274,8 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
 
         /* UserName is mandatory and cannot be an empty string */
         // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
-        LogonInfo->UserName.Buffer = FIXUP_POINTER(LogonInfo->UserName.Buffer, PtrOffset);
+        if (!ClientWow64)
+            LogonInfo->UserName.Buffer = FIXUP_POINTER(LogonInfo->UserName.Buffer, PtrOffset);
         LogonInfo->UserName.MaximumLength = LogonInfo->UserName.Length;
 
         Status = RtlValidateUnicodeString(0, &LogonInfo->UserName);
@@ -2083,7 +2297,8 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         if (LogonInfo->Password.Length)
         {
             // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
-            LogonInfo->Password.Buffer = FIXUP_POINTER(LogonInfo->Password.Buffer, PtrOffset);
+            if (!ClientWow64)
+                LogonInfo->Password.Buffer = FIXUP_POINTER(LogonInfo->Password.Buffer, PtrOffset);
             LogonInfo->Password.MaximumLength = LogonInfo->Password.Length;
         }
         else
@@ -2108,6 +2323,7 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         LogonUserName = &LogonInfo->UserName;
         LogonDomain = &LogonInfo->LogonDomainName;
         LogonPwdData.IsNetwork = FALSE;
+        LogonPwdData.SecurityLogonType = LogonType;
         LogonPwdData.PlainPwd = &LogonInfo->Password;
         LogonPwdData.ComputerName = &ComputerName;
 

@@ -407,7 +407,7 @@ void schedule_timeout(LONG seconds)
 static void print_banner(void)
 {
 #ifdef __REACTOS__
-    const WCHAR *header = L"LiberNT Script Host";
+    const WCHAR *header = L"Orosi Script Host";
 #else
     const char * (CDECL *wine_get_version)(void);
     WCHAR header[64];
@@ -547,8 +547,13 @@ static BOOL load_typelib(void)
 {
     ITypeLib *typelib;
     HRESULT hres;
+    WCHAR tlbpath[MAX_PATH];
 
-    hres = LoadTypeLib(L"wscript.exe", &typelib);
+    /* Load this host's own embedded type library by full path: only the type info is needed, and a
+       full path avoids the implicit HKLM registration and loading a planted typelib from the cwd. */
+    if(!GetModuleFileNameW(NULL, tlbpath, ARRAY_SIZE(tlbpath)))
+        return FALSE;
+    hres = LoadTypeLibEx(tlbpath, REGKIND_NONE, &typelib);
     if(FAILED(hres))
         return FALSE;
 

@@ -541,6 +541,18 @@ static NTSTATUS
 ApplyUpgradeFileSecurity(
     _In_ PUSETUP_DATA pSetupData)
 {
+    static const PCWSTR ProgramFilesFolders[] =
+    {
+        L"Program Files", L"Program Files\\Common Files",
+        L"Program Files (x86)", L"Program Files (x86)\\Common Files",
+    };
+    /* system32 is the one that must never be missed: winlogon refuses to launch the
+     * logon UI out of a writable directory, so an upgrade that leaves it writable
+     * produces a system that boots and cannot be logged in to. */
+    static const PCWSTR SystemFolders[] =
+    {
+        L"system32", L"system32\\drivers", L"system32\\config",
+    };
     UPGRADE_SECURITY_ITEMS Collect = { 0 };
     NTSTATUS Status;
     ULONG Index;
@@ -550,11 +562,33 @@ ApplyUpgradeFileSecurity(
     ASSERT(Collect.RootLength != 0 && Collect.VolumeRoot[Collect.RootLength - 1] == L'\\');
 
     CollectUpgradeTarget(&Collect, pSetupData->DestinationPath.Buffer, TRUE);
+    /* An older setup left these folders the root's writable ACL; they take the image's */
+    for (Index = 0; Index < ARRAYSIZE(ProgramFilesFolders); Index++)
+    {
+        WCHAR Folder[MAX_PATH];
+
+        if (SUCCEEDED(StringCchPrintfW(Folder, ARRAYSIZE(Folder), L"%s%s",
+                                       Collect.VolumeRoot, ProgramFilesFolders[Index])))
+        {
+            CollectUpgradeTarget(&Collect, Folder, TRUE);
+        }
+    }
+    for (Index = 0; Index < ARRAYSIZE(SystemFolders); Index++)
+    {
+        WCHAR Folder[MAX_PATH];
+
+        if (SUCCEEDED(StringCchPrintfW(Folder, ARRAYSIZE(Folder), L"%s\\%s",
+                                       pSetupData->DestinationPath.Buffer, SystemFolders[Index])))
+        {
+            CollectUpgradeTarget(&Collect, Folder, TRUE);
+        }
+    }
     Status = EnumerateUpgradeTargets(pSetupData, CollectUpgradeTarget, &Collect);
     if (NT_SUCCESS(Status) && Collect.Failed)
         Status = STATUS_NO_MEMORY;
 
-    /* TODO: files the new image does not ship keep the security an older image gave them */
+    /* Files the new image does not ship keep the security an older image gave them,
+     * and so do their directories apart from the ones named above. */
     if (NT_SUCCESS(Status))
     {
         Status = InstallApplyFileSecurityToItems(Collect.VolumeRoot,
@@ -680,8 +714,14 @@ PrepareAndDoCopyThread(
     EnableSetupCancel(GetParent(hwndDlg), FALSE);
 
     SetActivity(IDS_CONFIG_SYSTEM_PARTITION);
-    if (!InitSystemPartition(pSetupData->PartitionList, InstallPartition, &SystemPartition,
-                             FsVolCallback, NULL))
+    /* An upgrade keeps booting from where the installed copy already boots */
+    SystemPartition = pSetupData->bUpgrade ? FindInstalledSystemPartition(InstallPartition) : NULL;
+    if (SystemPartition)
+    {
+        SystemVolume->NeedsCheck = TRUE;
+    }
+    else if (!InitSystemPartition(pSetupData->PartitionList, InstallPartition, &SystemPartition,
+                                  FsVolCallback, NULL))
     {
         ReportStepFailure(IDS_CONFIG_SYSTEM_PARTITION, (ULONG)STATUS_UNSUCCESSFUL);
         goto Quit;
@@ -1375,8 +1415,12 @@ SetupDelayHook(
     else if (dliNotify == dliFailLoadLib)
     {
         WCHAR Text[MAX_PATH + 128];
+        WCHAR DllName[MAX_PATH];
 
-        LoadPrintfW(Text, ARRAYSIZE(Text), IDS_SETUPLIB_MISSING, pdli->szDll);
+        /* szDll is ANSI; the resource string formats a wide string */
+        if (!MultiByteToWideChar(CP_ACP, 0, pdli->szDll, -1, DllName, ARRAYSIZE(DllName)))
+            DllName[0] = UNICODE_NULL;
+        LoadPrintfW(Text, ARRAYSIZE(Text), IDS_SETUPLIB_MISSING, DllName);
         SetupMessage(NULL, TD_ERROR_ICON, TDCBF_CLOSE_BUTTON, IDCLOSE, NULL, Text);
         ExitProcess(ERROR_MOD_NOT_FOUND);
     }

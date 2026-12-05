@@ -87,6 +87,10 @@ ObpValidateBoundaryDescriptor(
                 {
                     return FALSE;
                 }
+                /* An integrity label is scoped by its last sub-authority (the mandatory RID),
+                   so it must carry at least one; a zero-count SID has no RID to read */
+                if (Entry->EntryType == OBNS_IL && *RtlSubAuthorityCountSid(Sid) == 0)
+                    return FALSE;
                 break;
             default:
                 return FALSE;
@@ -176,9 +180,17 @@ ObpCheckBoundaryAccess(
         }
         else if (Entry->EntryType == OBNS_IL)
         {
-            Rid = *RtlSubAuthoritySid(Sid, *RtlSubAuthorityCountSid(Sid) - 1);
-            if (SepGetTokenIntegrityRid(Token) < Rid)
-                Status = STATUS_ACCESS_DENIED;
+            UCHAR Count = *RtlSubAuthorityCountSid(Sid);
+            if (Count == 0)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else
+            {
+                Rid = *RtlSubAuthoritySid(Sid, Count - 1);
+                if (SepGetTokenIntegrityRid(Token) < Rid)
+                    Status = STATUS_ACCESS_DENIED;
+            }
         }
         Offset += Entry->EntrySize;
     }
@@ -282,13 +294,16 @@ NtCreatePrivateNamespace(
                             ObjectAttributes,
                             PreviousMode,
                             NULL,
-                            sizeof(OBJECT_DIRECTORY),
+                            sizeof(OBP_OBJECT_DIRECTORY),
                             0,
                             0,
                             (PVOID*)&Directory);
     if (!NT_SUCCESS(Status)) goto Quit;
 
-    RtlZeroMemory(Directory, sizeof(OBJECT_DIRECTORY));
+    RtlZeroMemory(CONTAINING_RECORD(Directory,
+                                    OBP_OBJECT_DIRECTORY,
+                                    Directory),
+                  sizeof(OBP_OBJECT_DIRECTORY));
     ExInitializePushLock(&Directory->Lock);
     Directory->SessionId = -1;
     Namespace->Directory = Directory;

@@ -794,7 +794,7 @@ ExpAllocateHandleTableEntry(IN PHANDLE_TABLE HandleTable,
     LONG Count;
     ULONG BaseHandle, CurrentNextHandle, EntryIndex, i, NextHandle, Processor, SelectedProcessor;
     ULONG_PTR PageBase;
-    BOOLEAN Result;
+    BOOLEAN Result, Refused;
 
     if (HandleTable->Rundown)
     {
@@ -818,15 +818,35 @@ ExpAllocateHandleTableEntry(IN PHANDLE_TABLE HandleTable,
             {
                 ExAcquirePushLockExclusive(&FreeList->FreeListLock);
                 Entry = FreeList->FirstFreeHandleEntry;
+                Refused = FALSE;
                 if (Entry != NULL)
                 {
                     NextEntry = Entry->NextFreeHandleEntry;
-                    FreeList->FirstFreeHandleEntry = NextEntry;
-                    if (!NextEntry) FreeList->LastFreeHandleEntry = NULL;
-                    Count = ++FreeList->HandleCount;
-                    if (Count > FreeList->HighWaterMark) FreeList->HighWaterMark = Count;
+                    /* Rundown may have begun after the lock-free check; the setter passes through this lock
+                       after raising the flag, so either we see it here or it finds our reserved entry */
+                    if (HandleTable->Rundown)
+                    {
+                        Refused = TRUE;
+                    }
+                    else
+                    {
+                        FreeList->FirstFreeHandleEntry = NextEntry;
+                        if (!NextEntry) FreeList->LastFreeHandleEntry = NULL;
+                        Count = ++FreeList->HandleCount;
+                        if (Count > FreeList->HighWaterMark) FreeList->HighWaterMark = Count;
+                        /* Born locked: a sweep or handle walker reaching this slot before the object is
+                           published waits for it, some while holding HandleTableListLock, so nothing
+                           between here and the publish may block */
+                        Entry->Object = EXHANDLE_TABLE_ENTRY_RESERVED;
+                    }
                 }
                 ExReleasePushLockExclusive(&FreeList->FreeListLock);
+
+                if (Refused)
+                {
+                    NewHandle->GenericHandleOverlay = NULL;
+                    return NULL;
+                }
 
                 if (Entry != NULL)
                 {
@@ -849,6 +869,13 @@ ExpAllocateHandleTableEntry(IN PHANDLE_TABLE HandleTable,
 
             Processor++;
             if (Processor == ExpFreeListCount) Processor = 0;
+        }
+
+        /* Never grow a table that is being torn down */
+        if (HandleTable->Rundown)
+        {
+            NewHandle->GenericHandleOverlay = NULL;
+            return NULL;
         }
 
         /* Grow the table once if no processor list supplied an entry */
@@ -896,18 +923,23 @@ ExCreateHandleTable(IN PEPROCESS Process OPTIONAL,
     return HandleTable;
 }
 
+static
 HANDLE
-NTAPI
-ExCreateHandle(IN PHANDLE_TABLE HandleTable,
-               IN PHANDLE_TABLE_ENTRY HandleTableEntry)
+ExpCreateHandle(IN PHANDLE_TABLE HandleTable,
+                IN PHANDLE_TABLE_ENTRY HandleTableEntry,
+                OUT PHANDLE_TABLE_ENTRY *LockedEntry OPTIONAL)
 {
     EXHANDLE Handle;
     PHANDLE_TABLE_ENTRY NewEntry;
     PULONG CachedReferenceCount;
     PAGED_CODE();
 
+    /* A caller that keeps the entry locked must already have APCs disabled */
+    ASSERT(LockedEntry == NULL || KeAreApcsDisabled());
+
     /* Start with a clean handle */
     Handle.GenericHandleOverlay = NULL;
+    if (LockedEntry) *LockedEntry = NULL;
 
     /* Enter a critical region and allocate a new entry */
     KeEnterCriticalRegion();
@@ -919,15 +951,67 @@ ExCreateHandle(IN PHANDLE_TABLE HandleTable,
         ASSERT(CachedReferenceCount != NULL);
         if (CachedReferenceCount) *CachedReferenceCount = 0;
 
-        /* Publish the high word before unlocking the low word */
+        /* Publish the high word before the low word, unlocked unless the caller keeps it */
         NewEntry->HighValue = HandleTableEntry->HighValue;
-        WritePointerRelease(&NewEntry->Object, (PVOID)(HandleTableEntry->Value | EXHANDLE_TABLE_ENTRY_LOCK_BIT));
+        WritePointerRelease(&NewEntry->Object,
+                            (PVOID)((LockedEntry != NULL) ?
+                                    (HandleTableEntry->Value & ~EXHANDLE_TABLE_ENTRY_LOCK_BIT) :
+                                    (HandleTableEntry->Value | EXHANDLE_TABLE_ENTRY_LOCK_BIT)));
+        if (LockedEntry) *LockedEntry = NewEntry;
+
+        /* A sweep or lookup may have waited on the reserved value; let it re-read the entry */
+        KeMemoryBarrier();
+        if (HandleTable->HandleContentionEvent.Value) ExfUnblockPushLock(&HandleTable->HandleContentionEvent, NULL);
     }
 
     KeLeaveCriticalRegion();
 
     /* Return the handle value */
     return Handle.GenericHandleOverlay;
+}
+
+/* The reserved value must read as a locked entry and strip to a NULL object header */
+C_ASSERT((EXHANDLE_TABLE_ENTRY_RESERVED_VALUE & EXHANDLE_TABLE_ENTRY_LOCK_BIT) == 0);
+C_ASSERT((EXHANDLE_TABLE_ENTRY_RESERVED_VALUE & ~OBJ_HANDLE_ATTRIBUTES) == 0);
+
+VOID
+NTAPI
+ExSetHandleTableRundown(IN PHANDLE_TABLE HandleTable)
+{
+    ULONG i;
+
+    /* Full fence: the allocator reads the flag lock-free before its free-list pop */
+    InterlockedOr((volatile LONG *)&HandleTable->Flags, EXHANDLE_TABLE_RUNDOWN_FLAG);
+    ASSERT(HandleTable->Rundown);
+
+    /* Pass through every allocator lock: an allocation that held one has left its reserved
+       entry for the sweep to wait on, and one that comes later sees the flag and is refused */
+    KeEnterCriticalRegion();
+    for (i = 0; i < ExpFreeListCount; i++)
+    {
+        ExAcquirePushLockExclusive(&HandleTable->FreeLists[i].FreeListLock);
+        ExReleasePushLockExclusive(&HandleTable->FreeLists[i].FreeListLock);
+    }
+    ExAcquirePushLockExclusive(&HandleTable->HandleTableLock);
+    ExReleasePushLockExclusive(&HandleTable->HandleTableLock);
+    KeLeaveCriticalRegion();
+}
+
+HANDLE
+NTAPI
+ExCreateHandle(IN PHANDLE_TABLE HandleTable,
+               IN PHANDLE_TABLE_ENTRY HandleTableEntry)
+{
+    return ExpCreateHandle(HandleTable, HandleTableEntry, NULL);
+}
+
+HANDLE
+NTAPI
+ExCreateLockedHandle(IN PHANDLE_TABLE HandleTable,
+                     IN PHANDLE_TABLE_ENTRY HandleTableEntry,
+                     OUT PHANDLE_TABLE_ENTRY *LockedEntry)
+{
+    return ExpCreateHandle(HandleTable, HandleTableEntry, LockedEntry);
 }
 
 VOID

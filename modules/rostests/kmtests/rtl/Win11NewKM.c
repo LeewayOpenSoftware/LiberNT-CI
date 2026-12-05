@@ -39,16 +39,18 @@ NTSYSAPI ULONGLONG NTAPI
 RtlCrc64(const void *, SIZE_T, ULONGLONG);
 
 /* Secure CRT (*_s) exports (sdk/lib/crt/arm64_win11compat.c). */
-int __cdecl memcpy_s(void *, SIZE_T, const void *, SIZE_T);
-int __cdecl strcpy_s(char *, SIZE_T, const char *);
-int __cdecl strcat_s(char *, SIZE_T, const char *);
-int __cdecl sprintf_s(char *, SIZE_T, const char *, ...);
-int __cdecl _snprintf_s(char *, SIZE_T, SIZE_T, const char *, ...);
-int __cdecl swprintf_s(WCHAR *, SIZE_T, const WCHAR *, ...);
+int __cdecl memcpy_s(void *, size_t, const void *, size_t);
+int __cdecl strcpy_s(char *, size_t, const char *);
+int __cdecl strcat_s(char *, size_t, const char *);
+int __cdecl sprintf_s(char *, size_t, const char *, ...);
+int __cdecl _snprintf_s(char *, size_t, size_t, const char *, ...);
+int __cdecl swprintf_s(WCHAR *, size_t, const WCHAR *, ...);
 
+#ifndef _M_IX86
 /* HAL processor queries (hal/halarm64/kernstubs.c, forwarded by ntoskrnl). */
 NTSYSAPI ULONG NTAPI HalQueryMaximumProcessorCount(VOID);
 NTSYSAPI BOOLEAN NTAPI HalIsHyperThreadingEnabled(VOID);
+#endif
 NTSYSAPI NTSTATUS NTAPI
 RtlUnicodeToUTF8N(PCHAR, ULONG, PULONG, PCWCH, ULONG);
 NTSYSAPI NTSTATUS NTAPI
@@ -279,6 +281,7 @@ TestSecureCrt(VOID)
     ok(wbuf[0] == L'7' && wbuf[1] == 0, "swprintf_s wbuf[0]=0x%x\n", wbuf[0]);
 }
 
+#ifndef _M_IX86
 static
 VOID
 TestHalProc(VOID)
@@ -289,8 +292,12 @@ TestHalProc(VOID)
     /* Contract: max >= active >= 1 (exact values are VM-config dependent). */
     ok(halMax >= 1, "HalQueryMaximumProcessorCount=%lu should be >=1\n", halMax);
     ok(halMax >= active, "HalMax=%lu should be >= active=%lu\n", halMax, active);
-    ok(HalIsHyperThreadingEnabled() == FALSE, "ARM64 HalIsHyperThreadingEnabled should be FALSE\n");
+    /* SMT is platform and topology dependent, but one active processor can never be SMT */
+    if (active == 1)
+        ok(HalIsHyperThreadingEnabled() == FALSE,
+           "HalIsHyperThreadingEnabled should be FALSE with one active processor\n");
 }
+#endif
 
 START_TEST(Win11NewKM)
 {
@@ -302,5 +309,7 @@ START_TEST(Win11NewKM)
     TestCrc32();
     TestUtf8();
     TestSecureCrt();
+#ifndef _M_IX86
     TestHalProc();
+#endif
 }

@@ -26,6 +26,7 @@ extern void func_CShellLink(void);
 extern void func_CUserNotification(void);
 extern void func_DragDrop(void);
 extern void func_ExtractIconEx(void);
+extern void func_FileTypeName(void);
 extern void func_FindExecutable(void);
 extern void func_FontsFolderExtension(void);
 extern void func_GetDisplayNameOf(void);
@@ -54,6 +55,7 @@ extern void func_RealShellExecuteEx(void);
 extern void func_RegItemDisplayName(void);
 extern void func_RegItemParse(void);
 extern void func_RegenerateUserEnvironment(void);
+extern void func_RunAsVerb(void);
 extern void func_SHAppBarMessage(void);
 extern void func_SHChangeNotify(void);
 extern void func_SHCreateDataObject(void);
@@ -78,6 +80,7 @@ extern void func_SHOpenFolderAndSelectItems(void);
 extern void func_SHGetComputerDisplayNameW(void);
 extern void func_SHGetFileInfo(void);
 extern void func_SHGetUnreadMailCountW(void);
+extern void func_SHTestTokenPrivilegeW(void);
 extern void func_SHGetUserDisplayName(void);
 extern void func_SHIsBadInterfacePtr(void);
 extern void func_SHLimitInputEdit(void);
@@ -86,6 +89,7 @@ extern void func_SHShouldShowWizards(void);
 extern void func_SHSimpleIDListFromPath(void);
 extern void func_SHRestricted(void);
 extern void func_SHSetUnreadMailCountW(void);
+extern void func_SHTestTokenPrivilegeW(void);
 extern void func_StrRStr(void);
 extern void func_StartMenuPin(void);
 
@@ -96,6 +100,7 @@ extern void func_Thumbnails(void);
 extern void func_ShellItemProperties(void);
 extern void func_SearchFolder(void);
 extern void func_RecentDocs(void);
+extern void func_RunFileDlg(void);
 extern void func_PreviewHandler(void);
 
 const struct test winetest_testlist[] =
@@ -105,6 +110,7 @@ const struct test winetest_testlist[] =
     { "ShellItemProperties", func_ShellItemProperties },
     { "SearchFolder", func_SearchFolder },
     { "RecentDocs", func_RecentDocs },
+    { "RunFileDlg", func_RunFileDlg },
     { "PreviewHandler", func_PreviewHandler },
     { "WindowPropertyStore", func_WindowPropertyStore },
     { "StartMenuPin", func_StartMenuPin },
@@ -131,6 +137,7 @@ const struct test winetest_testlist[] =
     //{ "CUserNotification", func_CUserNotification }, // Test is broken on Win 2003
     { "DragDrop", func_DragDrop },
     { "ExtractIconEx", func_ExtractIconEx },
+    { "FileTypeName", func_FileTypeName },
     { "FindExecutable", func_FindExecutable },
     { "FontsFolderExtension", func_FontsFolderExtension },
     { "GetDisplayNameOf", func_GetDisplayNameOf },
@@ -159,6 +166,7 @@ const struct test winetest_testlist[] =
     { "RegItemDisplayName", func_RegItemDisplayName },
     { "RegItemParse", func_RegItemParse },
     { "RegenerateUserEnvironment", func_RegenerateUserEnvironment },
+    { "RunAsVerb", func_RunAsVerb },
     { "SHAppBarMessage", func_SHAppBarMessage },
     { "SHChangeNotify", func_SHChangeNotify },
     { "SHCreateDataObject", func_SHCreateDataObject },
@@ -183,6 +191,7 @@ const struct test winetest_testlist[] =
     { "SHGetComputerDisplayNameW", func_SHGetComputerDisplayNameW },
     { "SHGetFileInfo", func_SHGetFileInfo },
     { "SHGetUnreadMailCountW", func_SHGetUnreadMailCountW },
+    { "SHTestTokenPrivilegeW", func_SHTestTokenPrivilegeW },
     { "SHGetUserDisplayName", func_SHGetUserDisplayName },
     { "SHIsBadInterfacePtr", func_SHIsBadInterfacePtr },
     { "SHLimitInputEdit", func_SHLimitInputEdit },
@@ -191,6 +200,7 @@ const struct test winetest_testlist[] =
     { "SHSimpleIDListFromPath", func_SHSimpleIDListFromPath },
     { "SHRestricted", func_SHRestricted },
     { "SHSetUnreadMailCountW", func_SHSetUnreadMailCountW },
+    { "SHTestTokenPrivilegeW", func_SHTestTokenPrivilegeW },
     { "StrRStr", func_StrRStr },
 
     { "Win81Ordinals", func_Win81Ordinals },

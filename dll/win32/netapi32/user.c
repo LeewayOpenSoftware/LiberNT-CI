@@ -36,8 +36,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(netapi32);
 
 typedef struct _ENUM_CONTEXT
 {
-    LIST_ENTRY ListLink;
-    ULONG EnumHandle;
+    ULONG EnumHandle;           /* resume handle this process gave out */
 
     SAM_HANDLE ServerHandle;
     SAM_HANDLE BuiltinDomainHandle;
@@ -53,9 +52,6 @@ typedef struct _ENUM_CONTEXT
 
 } ENUM_CONTEXT, *PENUM_CONTEXT;
 
-LIST_ENTRY g_EnumContextListHead;
-CRITICAL_SECTION g_EnumContextListLock;
-LONG g_EnumContextHandle = 0;
 
 static
 ULONG
@@ -66,12 +62,32 @@ DeltaTimeToSeconds(LARGE_INTEGER DeltaTime)
     if (DeltaTime.QuadPart == 0)
         return 0;
 
+    /* SAM's "never"; negating it would overflow */
+    if (DeltaTime.QuadPart == MINLONGLONG)
+        return TIMEQ_FOREVER;
+
     Seconds.QuadPart = -DeltaTime.QuadPart / 10000000;
 
     if (Seconds.HighPart != 0)
         return TIMEQ_FOREVER;
 
     return Seconds.LowPart;
+}
+
+
+/* Inverse of DeltaTimeToSeconds; TIMEQ_FOREVER is the "never" delta that SAM uses */
+static
+LARGE_INTEGER
+SecondsToDeltaTime(ULONG Seconds)
+{
+    LARGE_INTEGER DeltaTime;
+
+    if (Seconds == TIMEQ_FOREVER)
+        DeltaTime.QuadPart = MINLONGLONG;
+    else
+        DeltaTime.QuadPart = -(LONGLONG)Seconds * 10000000;
+
+    return DeltaTime;
 }
 
 
@@ -161,6 +177,9 @@ GetAccountFlags(ULONG AccountControl,
     if (AccountControl & USER_DONT_EXPIRE_PASSWORD)
         Flags |= UF_DONT_EXPIRE_PASSWD;
 
+    if (AccountControl & USER_PASSWORD_EXPIRED)
+        Flags |= UF_PASSWORD_EXPIRED;
+
 /*
     if (AccountControl & USER_ENCRYPTED_TEXT_PASSWORD_ALLOWED)
         Flags |= UF_ENCRYPTED_TEXT_PASSWORD_ALLOWED;
@@ -180,8 +199,6 @@ GetAccountFlags(ULONG AccountControl,
     if (AccountControl & USER_DONT_REQUIRE_PREAUTH)
         Flags |= UF_DONT_REQUIRE_PREAUTH;
 
-    if (AccountControl & USER_PASSWORD_EXPIRED)
-        Flags |= UF_PASSWORD_EXPIRED;
 */
 
     /* Set account type flags */
@@ -1757,6 +1774,7 @@ SetUserInfo(SAM_HANDLE UserHandle,
                 UserAllInfo.WhichFields |= USER_ALL_HOMEDIRECTORYDRIVE;
             }
 
+            /* Sent as given, as Win11 does: zero clears an expiry, nonzero sets must-change */
             UserAllInfo.PasswordExpired = (UserInfo3->usri3_password_expired != 0);
             UserAllInfo.WhichFields |= USER_ALL_PASSWORDEXPIRED;
             break;
@@ -1893,6 +1911,7 @@ SetUserInfo(SAM_HANDLE UserHandle,
                 UserAllInfo.WhichFields |= USER_ALL_HOMEDIRECTORYDRIVE;
             }
 
+            /* Sent as given, as Win11 does: zero clears an expiry, nonzero sets must-change */
             UserAllInfo.PasswordExpired = (UserInfo4->usri4_password_expired != 0);
             UserAllInfo.WhichFields |= USER_ALL_PASSWORDEXPIRED;
             break;
@@ -2756,17 +2775,13 @@ AllocateEnumContext(
     EnumContext->Index = 0;
     EnumContext->BuiltinDone = FALSE;
 
-    /* Set a "unique" handle */
-    EnumContext->EnumHandle = InterlockedIncrement(&g_EnumContextHandle);
-    if (EnumContext->EnumHandle == 0)
+    /* Register it for resume handles */
+    ApiStatus = NetpRegisterEnumContext(EnumContext, &EnumContext->EnumHandle);
+    if (ApiStatus != NERR_Success)
     {
-        EnumContext->EnumHandle = InterlockedIncrement(&g_EnumContextHandle);
+        NetApiBufferFree(EnumContext);
+        return ApiStatus;
     }
-
-    /* Insert the context in the list */
-    EnterCriticalSection(&g_EnumContextListLock);
-    InsertTailList(&g_EnumContextListHead, &EnumContext->ListLink);
-    LeaveCriticalSection(&g_EnumContextListLock);
 
     *AllocatedEnumContext = EnumContext;
     return NERR_Success;
@@ -2778,43 +2793,9 @@ FreeEnumContext(
     PENUM_CONTEXT EnumContext)
 
 {
-    /* Remove the context from the list */
-    EnterCriticalSection(&g_EnumContextListLock);
-    RemoveEntryList(&EnumContext->ListLink);
-    LeaveCriticalSection(&g_EnumContextListLock);
-
-    /* Free it */
+    /* Forget its resume handle, then free it */
+    NetpUnregisterEnumContext(EnumContext->EnumHandle);
     NetApiBufferFree(EnumContext);
-}
-
-static
-PENUM_CONTEXT
-LookupEnumContext(
-    SAM_ENUMERATE_HANDLE EnumerationHandle)
-{
-    PENUM_CONTEXT FoundEnumContext = NULL;
-    PLIST_ENTRY ListEntry;
-
-    /* Acquire the list lock */
-    EnterCriticalSection(&g_EnumContextListLock);
-
-    /* Search the list for the handle */
-    for (ListEntry = g_EnumContextListHead.Flink;
-         ListEntry != &g_EnumContextListHead;
-         ListEntry = ListEntry->Flink)
-    {
-        PENUM_CONTEXT EnumContext = CONTAINING_RECORD(ListEntry, ENUM_CONTEXT, ListLink);
-        if (EnumContext->EnumHandle == EnumerationHandle)
-        {
-            FoundEnumContext = EnumContext;
-            break;
-        }
-    }
-
-    /* Release the list lock */
-    LeaveCriticalSection(&g_EnumContextListLock);
-
-    return FoundEnumContext;
 }
 
 
@@ -2907,61 +2888,26 @@ GetUserInfoLayout(
     return FALSE;
 }
 
-/* Several entries of one level go back as one array, each entry's data after the array */
+/* Each NetUserEnum filter bit selects one SAM account type; other bits are ignored */
 static
-NET_API_STATUS
-PackUserInfoBuffers(
-    _In_ DWORD level,
-    _In_reads_(Count) LPVOID *Buffers,
-    _In_ ULONG Count,
-    _Out_ LPVOID *Packed)
+ULONG
+NetpUserEnumFilterToAccountControl(
+    _In_ DWORD Filter)
 {
-    const ULONG *Pointers;
-    ULONG StructSize, PointerCount, Index, Field;
-    DWORD Size, Total;
-    PBYTE Output, Tail, Source;
-    PVOID *Slot;
-    NET_API_STATUS ApiStatus;
+    ULONG Control = 0;
 
-    *Packed = NULL;
-    if (!GetUserInfoLayout(level, &StructSize, &Pointers, &PointerCount))
-        return ERROR_INVALID_LEVEL;
+    if (Filter & FILTER_TEMP_DUPLICATE_ACCOUNT)
+        Control |= USER_TEMP_DUPLICATE_ACCOUNT;
+    if (Filter & FILTER_NORMAL_ACCOUNT)
+        Control |= USER_NORMAL_ACCOUNT;
+    if (Filter & FILTER_INTERDOMAIN_TRUST_ACCOUNT)
+        Control |= USER_INTERDOMAIN_TRUST_ACCOUNT;
+    if (Filter & FILTER_WORKSTATION_TRUST_ACCOUNT)
+        Control |= USER_WORKSTATION_TRUST_ACCOUNT;
+    if (Filter & FILTER_SERVER_TRUST_ACCOUNT)
+        Control |= USER_SERVER_TRUST_ACCOUNT;
 
-    Total = Count * StructSize;
-    for (Index = 0; Index < Count; Index++)
-    {
-        if (NetApiBufferSize(Buffers[Index], &Size) != NERR_Success || Size < StructSize)
-            return ERROR_INVALID_DATA;
-        Total += Size - StructSize;
-    }
-
-    ApiStatus = NetApiBufferAllocate(Total, (LPVOID *)&Output);
-    if (ApiStatus != NERR_Success)
-        return ApiStatus;
-
-    Tail = Output + (SIZE_T)Count * StructSize;
-    for (Index = 0; Index < Count; Index++)
-    {
-        Source = Buffers[Index];
-        NetApiBufferSize(Source, &Size);
-        memcpy(Output + (SIZE_T)Index * StructSize, Source, StructSize);
-        memcpy(Tail, Source + StructSize, Size - StructSize);
-
-        for (Field = 0; Field < PointerCount; Field++)
-        {
-            Slot = (PVOID *)(Output + (SIZE_T)Index * StructSize + Pointers[Field]);
-            if (*Slot == NULL)
-                continue;
-            ASSERT((PBYTE)*Slot >= Source + StructSize && (PBYTE)*Slot < Source + Size);
-            *Slot = Tail + ((PBYTE)*Slot - (Source + StructSize));
-        }
-
-        Tail += Size - StructSize;
-    }
-
-    ASSERT(Tail == Output + Total);
-    *Packed = Output;
-    return NERR_Success;
+    return Control;
 }
 
 /************************************************************
@@ -2985,6 +2931,8 @@ NetUserEnum(LPCWSTR servername,
     LPVOID *Entries = NULL;
     ULONG EntryCount = 0;
     DWORD UsedSize = 0;
+    const ULONG *Pointers;
+    ULONG StructSize, PointerCount;
     ULONG i;
     SAM_HANDLE UserHandle = NULL;
     ACCESS_MASK DesiredAccess;
@@ -3004,7 +2952,7 @@ NetUserEnum(LPCWSTR servername,
     if (resume_handle != NULL && *resume_handle != 0)
     {
         /* A resume handle names an enumeration this process still holds */
-        EnumContext = LookupEnumContext(*resume_handle);
+        EnumContext = NetpLookupEnumContext(*resume_handle);
         if (EnumContext == NULL)
             return ERROR_INVALID_PARAMETER;
     }
@@ -3081,7 +3029,7 @@ NetUserEnum(LPCWSTR servername,
         TRACE("Calling SamEnumerateUsersInDomain\n");
         Status = SamEnumerateUsersInDomain(EnumContext->AccountDomainHandle,
                                            &EnumContext->EnumerationContext,
-                                           0,
+                                           NetpUserEnumFilterToAccountControl(filter),
                                            (PVOID *)&EnumContext->Buffer,
                                            prefmaxlen,
                                            &EnumContext->Count);
@@ -3106,7 +3054,6 @@ NetUserEnum(LPCWSTR servername,
     }
 
     /* Every entry that fits the preferred length goes back at once, at least one (NetUserEnum documentation) */
-    /* TODO: the account type filter is not applied */
     while (EnumContext->Index < EnumContext->Count)
     {
         LPVOID UserBuffer = NULL, *Grown;
@@ -3170,7 +3117,10 @@ NetUserEnum(LPCWSTR servername,
 
     if (ApiStatus == NERR_Success && EntryCount != 0)
     {
-        ApiStatus = PackUserInfoBuffers(level, Entries, EntryCount, &Buffer);
+        if (!GetUserInfoLayout(level, &StructSize, &Pointers, &PointerCount))
+            ApiStatus = ERROR_INVALID_LEVEL;
+        else
+            ApiStatus = NetpPackInfoBuffers(StructSize, Pointers, PointerCount, Entries, EntryCount, &Buffer);
         if (ApiStatus == NERR_Success)
             *entriesread = EntryCount;
     }
@@ -3201,15 +3151,9 @@ done:
             if (EnumContext->ServerHandle != NULL)
                 SamCloseHandle(EnumContext->ServerHandle);
 
+            /* One block from SAM: the names live inside it */
             if (EnumContext->Buffer != NULL)
-            {
-                for (i = 0; i < EnumContext->Count; i++)
-                {
-                    SamFreeMemory(EnumContext->Buffer[i].Name.Buffer);
-                }
-
                 SamFreeMemory(EnumContext->Buffer);
-            }
 
             FreeEnumContext(EnumContext);
             EnumContext = NULL;
@@ -4121,7 +4065,8 @@ NetUserModalsGet(LPCWSTR servername,
             umi0 = (PUSER_MODALS_INFO_0)*bufptr;
 
             umi0->usrmod0_min_passwd_len = PasswordInfo->MinPasswordLength;
-            umi0->usrmod0_max_passwd_age = (ULONG)(-PasswordInfo->MaxPasswordAge.QuadPart / 10000000);
+            umi0->usrmod0_max_passwd_age =
+                DeltaTimeToSeconds(PasswordInfo->MaxPasswordAge);
             umi0->usrmod0_min_passwd_age =
                 DeltaTimeToSeconds(PasswordInfo->MinPasswordAge);
             umi0->usrmod0_force_logoff =
@@ -4223,8 +4168,218 @@ NetUserModalsSet(IN LPCWSTR servername,
                  IN LPBYTE buf,
                  OUT LPDWORD parm_err)
 {
-    FIXME("(%s %d %p %p)\n", debugstr_w(servername), level, buf, parm_err);
-    return ERROR_ACCESS_DENIED;
+    UNICODE_STRING ServerName;
+    SAM_HANDLE ServerHandle = NULL;
+    SAM_HANDLE DomainHandle = NULL;
+    PSID DomainSid = NULL;
+    PDOMAIN_PASSWORD_INFORMATION PasswordInfo = NULL;
+    PDOMAIN_LOGOFF_INFORMATION LogoffInfo = NULL;
+    PDOMAIN_LOCKOUT_INFORMATION LockoutInfo = NULL;
+    BOOLEAN SetPassword = FALSE, SetLogoff = FALSE, SetLockout = FALSE;
+    ULONG DesiredAccess = 0;
+    NET_API_STATUS ApiStatus = NERR_Success;
+    NTSTATUS Status;
+
+    TRACE("(%s %d %p %p)\n", debugstr_w(servername), level, buf, parm_err);
+
+    if (parm_err != NULL)
+        *parm_err = PARM_ERROR_NONE;
+
+    if (buf == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    switch (level)
+    {
+        case 0:
+            SetPassword = SetLogoff = TRUE;
+            break;
+
+        case 3:
+            SetLockout = TRUE;
+            break;
+
+        case 1001:
+        case 1002:
+        case 1003:
+        case 1005:
+            SetPassword = TRUE;
+            break;
+
+        case 1004:
+            SetLogoff = TRUE;
+            break;
+
+        case 1:
+        case 2:
+        case 1006:
+        case 1007:
+            /* Role, primary and domain name cannot be set through this API on a local SAM */
+            return ERROR_NOT_SUPPORTED;
+
+        default:
+            return ERROR_INVALID_LEVEL;
+    }
+
+    if (SetPassword || SetLockout)
+        DesiredAccess |= DOMAIN_READ_PASSWORD_PARAMETERS | DOMAIN_WRITE_PASSWORD_PARAMS;
+    if (SetLogoff)
+        DesiredAccess |= DOMAIN_READ_OTHER_PARAMETERS | DOMAIN_WRITE_OTHER_PARAMETERS;
+
+    if (servername != NULL)
+        RtlInitUnicodeString(&ServerName, servername);
+
+    Status = SamConnect((servername != NULL) ? &ServerName : NULL,
+                        &ServerHandle,
+                        SAM_SERVER_CONNECT | SAM_SERVER_LOOKUP_DOMAIN,
+                        NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("SamConnect failed (Status %08lx)\n", Status);
+        ApiStatus = NetpNtStatusToApiStatus(Status);
+        goto done;
+    }
+
+    Status = GetAccountDomainSid((servername != NULL) ? &ServerName : NULL,
+                                 &DomainSid);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("GetAccountDomainSid failed (Status %08lx)\n", Status);
+        ApiStatus = NetpNtStatusToApiStatus(Status);
+        goto done;
+    }
+
+    Status = SamOpenDomain(ServerHandle,
+                           DesiredAccess,
+                           DomainSid,
+                           &DomainHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("SamOpenDomain failed (Status %08lx)\n", Status);
+        ApiStatus = NetpNtStatusToApiStatus(Status);
+        goto done;
+    }
+
+    /* Read-modify-write: the single-value levels keep the other fields */
+    if (SetPassword)
+    {
+        Status = SamQueryInformationDomain(DomainHandle,
+                                           DomainPasswordInformation,
+                                           (PVOID *)&PasswordInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+            goto done;
+        }
+    }
+
+    if (SetLogoff)
+    {
+        Status = SamQueryInformationDomain(DomainHandle,
+                                           DomainLogoffInformation,
+                                           (PVOID *)&LogoffInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+            goto done;
+        }
+    }
+
+    if (SetLockout)
+    {
+        Status = SamQueryInformationDomain(DomainHandle,
+                                           DomainLockoutInformation,
+                                           (PVOID *)&LockoutInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+            goto done;
+        }
+    }
+
+    switch (level)
+    {
+        case 0:
+            PasswordInfo->MinPasswordLength = (USHORT)((PUSER_MODALS_INFO_0)buf)->usrmod0_min_passwd_len;
+            PasswordInfo->MaxPasswordAge = SecondsToDeltaTime(((PUSER_MODALS_INFO_0)buf)->usrmod0_max_passwd_age);
+            PasswordInfo->MinPasswordAge = SecondsToDeltaTime(((PUSER_MODALS_INFO_0)buf)->usrmod0_min_passwd_age);
+            PasswordInfo->PasswordHistoryLength = (USHORT)((PUSER_MODALS_INFO_0)buf)->usrmod0_password_hist_len;
+            LogoffInfo->ForceLogoff = SecondsToDeltaTime(((PUSER_MODALS_INFO_0)buf)->usrmod0_force_logoff);
+            break;
+
+        case 3:
+            LockoutInfo->LockoutDuration = SecondsToDeltaTime(((PUSER_MODALS_INFO_3)buf)->usrmod3_lockout_duration);
+            LockoutInfo->LockoutObservationWindow = SecondsToDeltaTime(((PUSER_MODALS_INFO_3)buf)->usrmod3_lockout_observation_window);
+            LockoutInfo->LockoutThreshold = (USHORT)((PUSER_MODALS_INFO_3)buf)->usrmod3_lockout_threshold;
+            break;
+
+        case 1001:
+            PasswordInfo->MinPasswordLength = (USHORT)((PUSER_MODALS_INFO_1001)buf)->usrmod1001_min_passwd_len;
+            break;
+
+        case 1002:
+            PasswordInfo->MaxPasswordAge = SecondsToDeltaTime(((PUSER_MODALS_INFO_1002)buf)->usrmod1002_max_passwd_age);
+            break;
+
+        case 1003:
+            PasswordInfo->MinPasswordAge = SecondsToDeltaTime(((PUSER_MODALS_INFO_1003)buf)->usrmod1003_min_passwd_age);
+            break;
+
+        case 1004:
+            LogoffInfo->ForceLogoff = SecondsToDeltaTime(((PUSER_MODALS_INFO_1004)buf)->usrmod1004_force_logoff);
+            break;
+
+        case 1005:
+            PasswordInfo->PasswordHistoryLength = (USHORT)((PUSER_MODALS_INFO_1005)buf)->usrmod1005_password_hist_len;
+            break;
+    }
+
+    if (SetPassword)
+    {
+        Status = SamSetInformationDomain(DomainHandle, DomainPasswordInformation, PasswordInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+            goto done;
+        }
+    }
+
+    if (SetLogoff)
+    {
+        Status = SamSetInformationDomain(DomainHandle, DomainLogoffInformation, LogoffInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+            goto done;
+        }
+    }
+
+    if (SetLockout)
+    {
+        Status = SamSetInformationDomain(DomainHandle, DomainLockoutInformation, LockoutInfo);
+        if (!NT_SUCCESS(Status))
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+    }
+
+done:
+    if (LockoutInfo != NULL)
+        SamFreeMemory(LockoutInfo);
+
+    if (LogoffInfo != NULL)
+        SamFreeMemory(LogoffInfo);
+
+    if (PasswordInfo != NULL)
+        SamFreeMemory(PasswordInfo);
+
+    if (DomainSid != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, DomainSid);
+
+    if (DomainHandle != NULL)
+        SamCloseHandle(DomainHandle);
+
+    if (ServerHandle != NULL)
+        SamCloseHandle(ServerHandle);
+
+    return ApiStatus;
 }
 
 

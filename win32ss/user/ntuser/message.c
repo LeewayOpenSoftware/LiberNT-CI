@@ -111,7 +111,7 @@ static const unsigned int message_pointer_flags[] =
     /* 0x2c0 - 0x2df */
     0,
     /* 0x2e0 - 0x2ff */
-    0,
+    SET(WM_DPICHANGED) | SET(WM_GETDPISCALEDSIZE),
     /* 0x300 - 0x31f */
     SET(WM_ASKCBFORMATNAME),
     /* 0x320 - 0x33f */
@@ -155,6 +155,8 @@ static MSGMEMORY g_MsgMemory[] =
 {
     { WM_CREATE, MMS_SIZE_SPECIAL, MMS_FLAG_READWRITE },
     { WM_GETMINMAXINFO, sizeof(MINMAXINFO), MMS_FLAG_READWRITE },
+    { WM_DPICHANGED, sizeof(RECT), MMS_FLAG_READ },
+    { WM_GETDPISCALEDSIZE, sizeof(SIZE), MMS_FLAG_READWRITE },
     { WM_KLUDGEMINRECT, sizeof(RECT), MMS_FLAG_READWRITE },
     { WM_GETTEXT, MMS_SIZE_WPARAMWCHAR, MMS_FLAG_WRITE },
     { WM_NCCALCSIZE, MMS_SIZE_SPECIAL, MMS_FLAG_READWRITE },
@@ -2789,7 +2791,7 @@ IntGetProcessIntegrity(PEPROCESS Process)
     return Rid;
 }
 
-static ULONG FASTCALL
+ULONG FASTCALL
 IntUipiGetTargetIntegrity(PPROCESSINFO ppiTarget, PWND Window)
 {
     PEPROCESS Process;
@@ -2809,6 +2811,92 @@ IntUipiGetTargetIntegrity(PPROCESSINFO ppiTarget, PWND Window)
         }
     }
     return IntGetProcessIntegrity(ppiTarget->peProcess);
+}
+
+/* UIPI is part of the UAC policy: message isolation is on unless EnableLUA is a
+ * REG_DWORD 0; Windows treats a missing or non-DWORD value as 1. Read once at
+ * driver init from the same policy key LSA consults for token filtering. */
+static BOOLEAN gUipiPolicyEnabled = TRUE;
+
+VOID FASTCALL
+IntUipiInitializePolicy(VOID)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName, ValueName;
+    HANDLE KeyHandle;
+    PKEY_VALUE_PARTIAL_INFORMATION ValueInfo;
+    ULONG Size;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&KeyName,
+                         L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+    RtlInitUnicodeString(&ValueName, L"EnableLUA");
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    gUipiPolicyEnabled = TRUE;
+    Status = ZwOpenKey(&KeyHandle, KEY_READ, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        /* A missing policy key keeps the Windows default (on); any other
+         * failure on a box that configures it deserves a trail. */
+        if (Status != STATUS_OBJECT_NAME_NOT_FOUND)
+            ERR("ZwOpenKey(%wZ) failed: 0x%08lx\n", &KeyName, Status);
+        return;
+    }
+
+    Size = sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(DWORD);
+    ValueInfo = ExAllocatePoolWithTag(PagedPool, Size, USERTAG_SECURITY);
+    if (ValueInfo != NULL)
+    {
+        Status = ZwQueryValueKey(KeyHandle,
+                                 &ValueName,
+                                 KeyValuePartialInformation,
+                                 ValueInfo,
+                                 Size,
+                                 &Size);
+        if (NT_SUCCESS(Status) &&
+            ValueInfo->Type == REG_DWORD &&
+            ValueInfo->DataLength == sizeof(DWORD))
+        {
+            gUipiPolicyEnabled = (*(DWORD *)ValueInfo->Data != 0);
+        }
+        else if (NT_SUCCESS(Status))
+        {
+            gUipiPolicyEnabled = TRUE;
+        }
+        else if (Status != STATUS_OBJECT_NAME_NOT_FOUND)
+        {
+            ERR("ZwQueryValueKey(%wZ) failed: 0x%08lx\n", &ValueName, Status);
+        }
+        ExFreePoolWithTag(ValueInfo, USERTAG_SECURITY);
+    }
+    ZwClose(KeyHandle);
+}
+
+/* The caller may drive the target thread's input (injected input, a hook on it, an attach):
+ * its integrity is not below the target's, or its token carries UIAccess */
+BOOL FASTCALL
+IntUipiIsThreadAllowed(PPROCESSINFO ppiCaller, PTHREADINFO ptiTarget, PWND Window)
+{
+    PTOKEN Token;
+    BOOLEAN UiAccess;
+
+    if (!gUipiPolicyEnabled)
+        return TRUE;
+    if (!ppiCaller || !ptiTarget || !ptiTarget->ppi || ppiCaller == ptiTarget->ppi)
+        return TRUE;
+    if (IntGetProcessIntegrity(ppiCaller->peProcess) >= IntUipiGetTargetIntegrity(ptiTarget->ppi, Window))
+        return TRUE;
+    if (!ppiCaller->peProcess)
+        return FALSE;
+    Token = PsReferencePrimaryToken(ppiCaller->peProcess);
+    UiAccess = !!(Token->TokenFlags & TOKEN_UIACCESS);
+    PsDereferencePrimaryToken(Token);
+    return UiAccess;
 }
 
 static PUSER_MSG_FILTER
@@ -2832,10 +2920,20 @@ IntUipiIsAllowed(PPROCESSINFO ppiSender, PPROCESSINFO ppiTarget, PWND Window, UI
     ULONG i;
     PUSER_MSG_FILTER Filter;
 
+    if (!gUipiPolicyEnabled)
+        return TRUE;
     if (!ppiSender || !ppiTarget || ppiSender == ppiTarget)
         return TRUE;
     if (IntGetProcessIntegrity(ppiSender->peProcess) >= IntUipiGetTargetIntegrity(ppiTarget, Window))
         return TRUE;
+    if (ppiSender->peProcess)
+    {
+        PTOKEN Token = PsReferencePrimaryToken(ppiSender->peProcess);
+        BOOL UiAccess = !!(Token->TokenFlags & TOKEN_UIACCESS);
+        PsDereferencePrimaryToken(Token);
+        if (UiAccess)
+            return TRUE;
+    }
     if (Window && Window->fnid == FNID_DESKTOP)
         return TRUE;
 
@@ -2894,19 +2992,26 @@ IntChangeWindowMessageFilter(HWND hwnd, UINT Msg, DWORD Action)
         return 1;
     }
 
+    if (Filter)
+    {
+        DWORD Status = MSGFLTINFO_NONE;
+
+        if (Filter->allow == (Action == 1))
+            Status = Filter->allow ? MSGFLTINFO_ALREADYALLOWED_FORWND : MSGFLTINFO_ALREADYDISALLOWED_FORWND;
+        Filter->allow = (Action == 1);
+        return 1 | (Status << 8);
+    }
+
+    Filter = ExAllocatePoolWithTag(PagedPool, sizeof(*Filter), USERTAG_MSGFILTER);
     if (!Filter)
     {
-        Filter = ExAllocatePoolWithTag(PagedPool, sizeof(*Filter), USERTAG_MSGFILTER);
-        if (!Filter)
-        {
-            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return 0;
-        }
-        Filter->hwnd = hwnd;
-        Filter->message = Msg;
-        InsertTailList(&ppi->MsgFilterList, &Filter->ListEntry);
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
     }
+    Filter->hwnd = hwnd;
+    Filter->message = Msg;
     Filter->allow = (Action == 1);
+    InsertTailList(&ppi->MsgFilterList, &Filter->ListEntry);
     return 1;
 }
 
@@ -2957,6 +3062,19 @@ IntUipiCheckWindow(HWND hWnd, UINT Msg)
     if (!Window)
         return TRUE;
     if (!IntUipiIsAllowed(gptiCurrent ? gptiCurrent->ppi : NULL, Window->head.pti->ppi, Window, Msg))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* The window-changing calls (show, enable, move, text, styles, region, placement,
+ * properties): a window of a process above the caller is not changed from below */
+BOOL FASTCALL
+IntUipiCheckWindowChange(PWND Window)
+{
+    if (!IntUipiIsThreadAllowed(gptiCurrent ? gptiCurrent->ppi : NULL, Window->head.pti, Window))
     {
         EngSetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
@@ -3065,6 +3183,12 @@ NtUserPostThreadMessage(DWORD idThread,
             !pThread->MessageQueue ||
             (pThread->TIF_flags & TIF_INCLEANUP))
         {
+            ObDereferenceObject( peThread );
+            goto exit;
+        }
+        if (!IntUipiIsAllowed(gptiCurrent ? gptiCurrent->ppi : NULL, pThread->ppi, NULL, Msg))
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
             ObDereferenceObject( peThread );
             goto exit;
         }

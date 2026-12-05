@@ -11,6 +11,7 @@
 #include <win32k.h>
 #include <reactos/buildno.h>
 #include <ndk/inbvfuncs.h>
+#include "wallpaperspan.h"
 DBG_DEFAULT_CHANNEL(UserDesktop);
 
 
@@ -435,7 +436,7 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         /* String for Safe Mode */
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
-                                     L"LiberNT \u00b7 Development Preview (Target: Windows 11 24H2 %u.%u%s) %wZ-%.*S LBI " LIBERNT_LBI_BUILD_WSTR L"\n",
+                                     L"Orosi \u00b7 Development Preview (Target: Windows 11 24H2 %u.%u%s) %wZ-%.*S LBI " LIBERNT_LBI_BUILD_WSTR L"\n",
                                      (VerInfo.dwBuildNumber & 0xFFFF),
                                      (ULONG)VER_PRODUCTBUILD_QFE,
                                      VersionBuffer,
@@ -448,7 +449,7 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         /* Multi-string for Normal Mode */
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
-                                     L"LiberNT \u00b7 Development Preview\n"
+                                     L"Orosi \u00b7 Development Preview\n"
                                      L"Target: Windows 11 24H2 %u.%u%s\n"
                                      L"Build %wZ-%.*S LBI " LIBERNT_LBI_BUILD_WSTR L"\n",
                                      (VerInfo.dwBuildNumber & 0xFFFF),
@@ -464,7 +465,7 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         /* Fall-back string */
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
-                                     L"LiberNT \u00b7 Development Preview %wZ-%.*S LBI " LIBERNT_LBI_BUILD_WSTR L"\n",
+                                     L"Orosi \u00b7 Development Preview %wZ-%.*S LBI " LIBERNT_LBI_BUILD_WSTR L"\n",
                                      &BuildLabString,
                                      ArchLength,
                                      Arch);
@@ -1410,14 +1411,19 @@ IntGetFocusMessageQueue(VOID)
     return (PUSER_MESSAGE_QUEUE)pdo->ActiveMessageQueue;
 }
 
+/*
+ * Each desktop keeps its own foreground queue (ActiveMessageQueue); only the
+ * input desktop's one is the global foreground. Callers name the desktop whose
+ * foreground changes, so a window going away on another desktop (the LogonUI
+ * window after unlock) does not clear the input desktop's foreground.
+ */
 VOID FASTCALL
-IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue)
+IntSetFocusMessageQueue(PDESKTOP pdo, PUSER_MESSAGE_QUEUE NewQueue)
 {
     PUSER_MESSAGE_QUEUE Old;
-    PDESKTOP pdo = IntGetActiveDesktop();
     if (!pdo)
     {
-        TRACE("No active desktop\n");
+        TRACE("No desktop\n");
         return;
     }
     if (NewQueue != NULL)
@@ -1431,12 +1437,14 @@ IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue)
         (void)InterlockedExchangePointer((PVOID*)&NewQueue->Desktop, pdo);
     }
     Old = (PUSER_MESSAGE_QUEUE)InterlockedExchangePointer((PVOID*)&pdo->ActiveMessageQueue, NewQueue);
-    gpqForegroundPrev = Old;
     if (Old != NULL)
     {
         (void)InterlockedExchangePointer((PVOID*)&Old->Desktop, 0);
         IntDereferenceMessageQueue(Old);
     }
+    if (pdo != gpdeskInputDesktop)
+        return;
+    gpqForegroundPrev = Old;
     // Only one Q can have active foreground even when there are more than one desktop.
     if (NewQueue)
     {
@@ -2146,20 +2154,29 @@ IntPaintDesktopContent(HDC hDC)
         DesktopBrush = (HBRUSH)WndDesktop->pcls->hbrBackground;
         if (DesktopBrush && DesktopBrush <= (HBRUSH)(COLOR_MENUBAR + 1))
             DesktopBrush = IntGetSysColorBrush(HandleToUlong(DesktopBrush) - 1);
+        /* Around the boot screen the margin stays black, as dxgkrnl presented it. */
+        if (gspv.hbmWallpaper != NULL && gspv.bBootScreenWallpaper)
+            DesktopBrush = StockObjects[BLACK_BRUSH];
 
         if ((gspv.hbmWallpaper == NULL ||
              (gspv.WallpaperMode != wmStretch &&
               gspv.WallpaperMode != wmFit &&
-              gspv.WallpaperMode != wmFill)) &&
+              gspv.WallpaperMode != wmFill &&
+              gspv.WallpaperMode != wmSpan)) &&
             UserIsEnteredExclusive())
         {
             IntFreeScaledWallpaper();
         }
 
         /*
-         * Paint desktop background
+         * Paint desktop background. The scaling below divides by the wallpaper and desktop sizes:
+         * an empty bitmap, or a desktop that has no size yet (dwm can paint one while it is being
+         * set up), leaves the brush alone to fill the desktop.
          */
-        if (gspv.hbmWallpaper != NULL)
+        if (gspv.hbmWallpaper != NULL &&
+            gspv.cxWallpaper != 0 && gspv.cyWallpaper != 0 &&
+            WndDesktop->rcWindow.right > WndDesktop->rcWindow.left &&
+            WndDesktop->rcWindow.bottom > WndDesktop->rcWindow.top)
         {
             SIZE sz;
             int x, y;
@@ -2169,10 +2186,38 @@ IntPaintDesktopContent(HDC hDC)
             INT OldStretchMode = 0;
             BOOL RestoreStretchMode = FALSE;
 
-            sz.cx = WndDesktop->rcWindow.right - WndDesktop->rcWindow.left;
-            sz.cy = WndDesktop->rcWindow.bottom - WndDesktop->rcWindow.top;
+            if (gspv.WallpaperMode == wmSpan)
+            {
+                /* Span fits one canvas: the virtual screen. TODO: D1 samples it per monitor. */
+                sz.cx = UserGetSystemMetrics(SM_CXVIRTUALSCREEN);
+                sz.cy = UserGetSystemMetrics(SM_CYVIRTUALSCREEN);
+            }
+            else
+            {
+                sz.cx = WndDesktop->rcWindow.right - WndDesktop->rcWindow.left;
+                sz.cy = WndDesktop->rcWindow.bottom - WndDesktop->rcWindow.top;
+            }
 
-            if (gspv.WallpaperMode == wmFit ||
+            if (gspv.WallpaperMode == wmSpan)
+            {
+                WALLPAPER_SPAN_LAYOUT SpanLayout;
+                RECTL VirtualBounds;
+
+                VirtualBounds.left = UserGetSystemMetrics(SM_XVIRTUALSCREEN);
+                VirtualBounds.top = UserGetSystemMetrics(SM_YVIRTUALSCREEN);
+                VirtualBounds.right = VirtualBounds.left + sz.cx;
+                VirtualBounds.bottom = VirtualBounds.top + sz.cy;
+                if (WallpaperSpanLayout(gspv.cxWallpaper, gspv.cyWallpaper, &VirtualBounds, &SpanLayout))
+                {
+                    scaledWidth = EngMulDiv(gspv.cxWallpaper, SpanLayout.ScaleNum, SpanLayout.ScaleDen);
+                    scaledHeight = EngMulDiv(gspv.cyWallpaper, SpanLayout.ScaleNum, SpanLayout.ScaleDen);
+                    wallpaperX = SpanLayout.Source.left;
+                    wallpaperY = SpanLayout.Source.top;
+                    wallpaperWidth = SpanLayout.Source.right - SpanLayout.Source.left;
+                    wallpaperHeight = SpanLayout.Source.bottom - SpanLayout.Source.top;
+                }
+            }
+            else if (gspv.WallpaperMode == wmFit ||
                 gspv.WallpaperMode == wmFill)
             {
                 int scaleNum, scaleDen;
@@ -2220,8 +2265,10 @@ IntPaintDesktopContent(HDC hDC)
 
             if (gspv.WallpaperMode == wmStretch ||
                 gspv.WallpaperMode == wmTile ||
-                gspv.WallpaperMode == wmFill)
+                gspv.WallpaperMode == wmFill ||
+                gspv.WallpaperMode == wmSpan)
             {
+                /* TODO(D1): Span destination must be VirtualBounds minus the primary origin, clipped per monitor. */
                 x = 0;
                 y = 0;
             }
@@ -2258,7 +2305,8 @@ IntPaintDesktopContent(HDC hDC)
 
                 if (gspv.WallpaperMode == wmStretch ||
                     gspv.WallpaperMode == wmFit ||
-                    gspv.WallpaperMode == wmFill)
+                    gspv.WallpaperMode == wmFill ||
+                    gspv.WallpaperMode == wmSpan)
                 {
                     OldStretchMode = GreSetStretchBltMode(hDC, HALFTONE);
                     RestoreStretchMode = TRUE;
@@ -2316,9 +2364,13 @@ IntPaintDesktopContent(HDC hDC)
                                                gspv.cyWallpaper);
                     }
                 }
-                else if (gspv.WallpaperMode == wmFill)
+                else if (gspv.WallpaperMode == wmFill ||
+                    gspv.WallpaperMode == wmSpan)
                 {
-                    if (Rect.right && Rect.bottom)
+                    /* A failed Span layout paints nothing instead of a zero-extent blit. */
+                    if (Rect.right && Rect.bottom &&
+                        (gspv.WallpaperMode != wmSpan ||
+                         (wallpaperWidth != 0 && wallpaperHeight != 0)))
                     {
                         IntDrawScaledWallpaper(hDC,
                                                hWallpaperDC,
@@ -3431,6 +3483,12 @@ NtUserSwitchDesktop(HDESK hdesk)
     gpdeskInputDesktop = pdesk;
     IntGetSysCursorInfo()->bClipped = FALSE;
 
+    /* The new input desktop's foreground queue becomes the global foreground,
+     * so focus returns to the window that was active there (after unlock). */
+    gpqForeground = pdesk->ActiveMessageQueue;
+    IntSetForegroundThread((gpqForeground && gpqForeground->spwndActive) ?
+                           gpqForeground->spwndActive->head.pti : NULL);
+
     /* Show the new desktop window */
     co_IntShowDesktop(pdesk, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN), bRedrawDesktop);
 
@@ -3443,9 +3501,7 @@ NtUserSwitchDesktop(HDESK hdesk)
      * interactive window station: pulse the legacy (NT 3.5+)
      * event and send the desktop-switch notification (Vista+) */
     KePulseEvent(gpDisplaySession->DesktopSwitchEvent, EVENT_INCREMENT, FALSE);
-#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA)
     IntNotifyWinEvent(EVENT_SYSTEM_DESKTOPSWITCH, NULL, OBJID_WINDOW, CHILDID_SELF, 0);
-#endif
 
     TRACE("SwitchDesktop gpdeskInputDesktop 0x%p\n", gpdeskInputDesktop);
     if (pdeskPrevious != NULL)
@@ -3741,11 +3797,11 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         return FALSE;
     }
 
-    /* Desktop is being re-set so clear out foreground. */
-    if (pti->rpdesk != pdesk && pti->MessageQueue == gpqForeground)
+    /* Desktop is being re-set so clear out the foreground this queue holds on its desktop. */
+    if (pti->rpdesk != pdesk && pti->MessageQueue->Desktop)
     {
         // Like above, there shouldn't be any windows, hooks or anything active on this threads desktop!
-        IntSetFocusMessageQueue(NULL);
+        IntSetFocusMessageQueue(pti->MessageQueue->Desktop, NULL);
     }
 
     /* Before doing the switch, map the new desktop heap and allocate the new pcti */

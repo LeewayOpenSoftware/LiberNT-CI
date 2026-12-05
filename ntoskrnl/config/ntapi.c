@@ -579,21 +579,27 @@ NTSTATUS
 NTAPI
 NtDeleteKey(IN HANDLE KeyHandle)
 {
-    PCM_KEY_BODY KeyObject;
+    PCM_KEY_BODY KeyObject, HandleObject;
+    BOOLEAN Twin = FALSE;
     NTSTATUS Status;
     REG_DELETE_KEY_INFORMATION DeleteKeyInfo;
     CMP_CALLBACK_CALL CallbackCall;
     PAGED_CODE();
     DPRINT("NtDeleteKey(KH 0x%p)\n", KeyHandle);
 
-    /* Verify that the handle is valid and is a registry key */
-    Status = ObReferenceObjectByHandle(KeyHandle,
-                                       DELETE,
-                                       CmpKeyObjectType,
-                                       ExGetPreviousMode(),
-                                       (PVOID*)&KeyObject,
-                                       NULL);
+    /* Verify that the handle is valid and is a registry key. Through a virtualized handle the
+       caller's store twin is deleted, the machine key never (Win11: without a twin, denied) */
+    Status = CmpReferenceKeyForWrite(KeyHandle, DELETE, FALSE, ExGetPreviousMode(), &KeyObject);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND) Status = STATUS_ACCESS_DENIED;
     if (!NT_SUCCESS(Status)) return Status;
+
+    /* Whether the delete was sent to the caller's store twin */
+    if (NT_SUCCESS(ObReferenceObjectByHandle(KeyHandle, 0, CmpKeyObjectType, ExGetPreviousMode(),
+                                             (PVOID*)&HandleObject, NULL)))
+    {
+        Twin = (HandleObject != KeyObject);
+        ObDereferenceObject(HandleObject);
+    }
 
     if (KeyObject->KeyControlBlock->Flags & KEY_PREDEF_HANDLE)
     {
@@ -632,6 +638,10 @@ NtDeleteKey(IN HANDLE KeyHandle)
         /* Do post callback */
         Status = CmpPostCallbacks(&CallbackCall, Status);
     }
+
+    /* A store twin with subkeys of its own is not deleted; Win11 answers that as denied (measured) */
+    if (Twin && Status == STATUS_CANNOT_DELETE)
+        Status = STATUS_ACCESS_DENIED;
 
     /* Dereference and return status */
     ObDereferenceObject(KeyObject);
@@ -720,13 +730,18 @@ NtEnumerateKey(IN HANDLE KeyHandle,
                         NULL,
                         &Status))
     {
-        /* Call the internal API */
-        Status = CmpTransEnumerateKey(KeyObject,
-                                      Index,
-                                      KeyInformationClass,
-                                      KeyInformation,
-                                      Length,
-                                      ResultLength);
+        /* Call the internal API (a virtualized handle lists its store's subkeys too) */
+        if (!(KeyObject->VirtualFlags & CM_KEY_BODY_VIRTUAL) ||
+            !CmpEnumerateVirtualKey(KeyObject, FALSE, Index, KeyInformationClass, KeyInformation, Length,
+                                    ResultLength, PreviousMode, &Status))
+        {
+            Status = CmpTransEnumerateKey(KeyObject,
+                                          Index,
+                                          KeyInformationClass,
+                                          KeyInformation,
+                                          Length,
+                                          ResultLength);
+        }
 
         /* Do the post callback */
         Status = CmpPostCallbacks(&CallbackCall, Status);
@@ -824,13 +839,18 @@ NtEnumerateValueKey(IN HANDLE KeyHandle,
                         NULL,
                         &Status))
     {
-        /* Call the internal API */
-        Status = CmpTransEnumerateValueKey(KeyObject,
-                                           Index,
-                                           KeyValueInformationClass,
-                                           KeyValueInformation,
-                                           Length,
-                                           ResultLength);
+        /* Call the internal API (a virtualized handle lists its store's values first) */
+        if (!(KeyObject->VirtualFlags & CM_KEY_BODY_VIRTUAL) ||
+            !CmpEnumerateVirtualKey(KeyObject, TRUE, Index, KeyValueInformationClass, KeyValueInformation, Length,
+                                    ResultLength, PreviousMode, &Status))
+        {
+            Status = CmpTransEnumerateValueKey(KeyObject,
+                                               Index,
+                                               KeyValueInformationClass,
+                                               KeyValueInformation,
+                                               Length,
+                                               ResultLength);
+        }
 
         /* Do the post callback */
         Status = CmpPostCallbacks(&CallbackCall, Status);
@@ -958,6 +978,56 @@ NtQueryKey(IN HANDLE KeyHandle,
                                   Length,
                                   ResultLength);
 
+        /* Through a virtualized handle the counts are those of the merged view */
+        if ((NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW) && KeyObject->VirtualOwner &&
+            (KeyInformationClass == KeyFullInformation || KeyInformationClass == KeyCachedInformation))
+        {
+            KEY_FULL_INFORMATION Merged;
+            NTSTATUS MergeStatus;
+
+            if (CmpQueryVirtualKeyCounts(KeyObject, PreviousMode, &Merged, &MergeStatus))
+            {
+                if (!NT_SUCCESS(MergeStatus))
+                {
+                    Status = MergeStatus;
+                }
+                else
+                {
+                    _SEH2_TRY
+                    {
+                        if (KeyInformationClass == KeyFullInformation &&
+                            Length >= FIELD_OFFSET(KEY_FULL_INFORMATION, Class))
+                        {
+                            PKEY_FULL_INFORMATION Full = KeyInformation;
+
+                            Full->SubKeys = Merged.SubKeys;
+                            Full->MaxNameLen = Merged.MaxNameLen;
+                            Full->MaxClassLen = Merged.MaxClassLen;
+                            Full->Values = Merged.Values;
+                            Full->MaxValueNameLen = Merged.MaxValueNameLen;
+                            Full->MaxValueDataLen = Merged.MaxValueDataLen;
+                        }
+                        else if (KeyInformationClass == KeyCachedInformation &&
+                                 Length >= sizeof(KEY_CACHED_INFORMATION))
+                        {
+                            PKEY_CACHED_INFORMATION Cached = KeyInformation;
+
+                            Cached->SubKeys = Merged.SubKeys;
+                            Cached->MaxNameLen = Merged.MaxNameLen;
+                            Cached->Values = Merged.Values;
+                            Cached->MaxValueNameLen = Merged.MaxValueNameLen;
+                            Cached->MaxValueDataLen = Merged.MaxValueDataLen;
+                        }
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        Status = _SEH2_GetExceptionCode();
+                    }
+                    _SEH2_END;
+                }
+            }
+        }
+
         /* Do the post callback */
         Status = CmpPostCallbacks(&CallbackCall, Status);
     }
@@ -1076,13 +1146,32 @@ NtQueryValueKey(IN HANDLE KeyHandle,
                         NULL,
                         &Status))
     {
+        PCM_KEY_BODY StoreObject = NULL;
+
+        /* A virtualized handle sees its store's value over the machine key's */
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+        if ((KeyObject->VirtualFlags & CM_KEY_BODY_VIRTUAL) &&
+            NT_SUCCESS(CmpReferenceStoreOfKeyBody(KeyObject, KEY_QUERY_VALUE, FALSE, PreviousMode, &StoreObject)))
+        {
+            Status = CmpTransQueryValueKey(StoreObject,
+                                           &ValueNameCopy,
+                                           KeyValueInformationClass,
+                                           KeyValueInformation,
+                                           Length,
+                                           ResultLength);
+            ObDereferenceObject(StoreObject);
+        }
+
         /* Call the internal API */
-        Status = CmpTransQueryValueKey(KeyObject,
-                                       &ValueNameCopy,
-                                       KeyValueInformationClass,
-                                       KeyValueInformation,
-                                       Length,
-                                       ResultLength);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        {
+            Status = CmpTransQueryValueKey(KeyObject,
+                                           &ValueNameCopy,
+                                           KeyValueInformationClass,
+                                           KeyValueInformation,
+                                           Length,
+                                           ResultLength);
+        }
 
         /* Do the post callback */
         Status = CmpPostCallbacks(&CallbackCall, Status);
@@ -1117,13 +1206,8 @@ NtSetValueKey(IN HANDLE KeyHandle,
 
     PreviousMode = ExGetPreviousMode();
 
-    /* Verify that the handle is valid and is a registry key */
-    Status = ObReferenceObjectByHandle(KeyHandle,
-                                       KEY_SET_VALUE,
-                                       CmpKeyObjectType,
-                                       PreviousMode,
-                                       (PVOID*)&KeyObject,
-                                       NULL);
+    /* Verify that the handle is valid and is a registry key (or a virtualized one's store) */
+    Status = CmpReferenceKeyForWrite(KeyHandle, KEY_SET_VALUE, TRUE, PreviousMode, &KeyObject);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1281,13 +1365,8 @@ NtDeleteValueKey(IN HANDLE KeyHandle,
 
     PAGED_CODE();
 
-    /* Verify that the handle is valid and is a registry key */
-    Status = ObReferenceObjectByHandle(KeyHandle,
-                                       KEY_SET_VALUE,
-                                       CmpKeyObjectType,
-                                       PreviousMode,
-                                       (PVOID*)&KeyObject,
-                                       NULL);
+    /* Verify that the handle is valid and is a registry key (or a virtualized one's store) */
+    Status = CmpReferenceKeyForWrite(KeyHandle, KEY_SET_VALUE, FALSE, PreviousMode, &KeyObject);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1450,15 +1529,17 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
     UNICODE_STRING TargetKeyName, SourceFileName;
     HANDLE KmTargetKeyRootDir = NULL, KmSourceFileRootDir = NULL;
     PCM_KEY_BODY KeyBody = NULL;
+    PCM_KEY_BODY RootKeyBody = NULL;
     PCM_KEY_BODY AppRoot = NULL;
     PCMHIVE AppHive = NULL;
     HANDLE AppHandle = NULL;
     ULONG HandleAttributes;
     KPROCESSOR_MODE AppAccessMode;
+    REG_LOAD_KEY_INFORMATION LoadKeyInfo;
+    CMP_CALLBACK_CALL CallbackCall;
 
     PAGED_CODE();
 
-    UNREFERENCED_PARAMETER(Event);
     UNREFERENCED_PARAMETER(IoStatus);
 
     if (RootHandle != NULL && !(Flags & REG_APP_HIVE))
@@ -1574,6 +1655,42 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
             goto Cleanup;
     }
 
+    /* Reference the target root key for the notify Object (best-effort) */
+    if (KmTargetKeyRootDir)
+    {
+        if (!NT_SUCCESS(ObReferenceObjectByHandle(KmTargetKeyRootDir,
+                                                  KEY_READ,
+                                                  CmpKeyObjectType,
+                                                  KernelMode,
+                                                  (PVOID*)&RootKeyBody,
+                                                  NULL)))
+        {
+            RootKeyBody = NULL;
+        }
+    }
+
+    /* Setup the callback: captured and privileged, no side effect yet */
+    LoadKeyInfo.Object = RootKeyBody;
+    LoadKeyInfo.KeyName = &TargetKeyName;
+    LoadKeyInfo.SourceFile = &SourceFileName;
+    LoadKeyInfo.Flags = Flags;
+    LoadKeyInfo.TrustClassObject = KeyBody;
+    LoadKeyInfo.UserEvent = Event;
+    LoadKeyInfo.DesiredAccess = DesiredAccess;
+    LoadKeyInfo.RootHandle = RootHandle;
+    LoadKeyInfo.CallContext = NULL;
+    LoadKeyInfo.ObjectContext = NULL;
+    LoadKeyInfo.Reserved = NULL;
+    if (CmpPreCallbacks(&CallbackCall,
+                        RegNtPreLoadKey,
+                        RegNtPostLoadKey,
+                        &LoadKeyInfo,
+                        &LoadKeyInfo.CallContext,
+                        &LoadKeyInfo.ObjectContext,
+                        RootKeyBody,
+                        NULL,
+                        &Status))
+    {
     if (Flags & REG_APP_HIVE)
     {
         CmpLockRegistryExclusive();
@@ -1631,6 +1748,13 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
                            Flags,
                            KeyBody);
     }
+
+    /* Do post callback */
+    Status = CmpPostCallbacks(&CallbackCall, Status);
+    }
+
+    /* Dereference the notify root key, if any */
+    if (RootKeyBody) ObDereferenceObject(RootKeyBody);
 
     /* Dereference the trust key, if any */
     if (KeyBody) ObDereferenceObject(KeyBody);
@@ -2135,7 +2259,9 @@ NtRenameKey(IN HANDLE KeyHandle,
         }
     }
 
-    Status = ObReferenceObjectByHandle(KeyHandle, KEY_WRITE, CmpKeyObjectType, PreviousMode, (PVOID*)&KeyObject, NULL);
+    /* Through a virtualized handle the caller's store twin is renamed, inside the store */
+    Status = CmpReferenceKeyForWrite(KeyHandle, KEY_WRITE, FALSE, PreviousMode, &KeyObject);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND) Status = STATUS_ACCESS_DENIED;
     if (!NT_SUCCESS(Status)) goto Exit;
 
     RenameKeyInfo.Object = KeyObject;
@@ -2380,8 +2506,45 @@ NtSetInformationKey(IN HANDLE KeyHandle,
                     IN PVOID KeyInformation,
                     IN ULONG KeyInformationLength)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PCM_KEY_BODY KeyBody;
+    ULONG ControlFlags;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (KeyInformationClass != KeyControlFlagsInformation)
+    {
+        UNIMPLEMENTED;
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    if (KeyInformationLength != sizeof(KEY_CONTROL_FLAGS_INFORMATION))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            ProbeForRead(KeyInformation, KeyInformationLength, sizeof(ULONG));
+        ControlFlags = ((PKEY_CONTROL_FLAGS_INFORMATION)KeyInformation)->ControlFlags;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = ObReferenceObjectByHandle(KeyHandle,
+                                       KEY_SET_VALUE,
+                                       CmpKeyObjectType,
+                                       PreviousMode,
+                                       (PVOID*)&KeyBody,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = CmSetKeyControlFlags(KeyBody->KeyControlBlock, ControlFlags);
+    ObDereferenceObject(KeyBody);
+    return Status;
 }
 
 NTSTATUS

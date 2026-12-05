@@ -24,6 +24,7 @@ extern void func_InitiateShutdown(void);
 extern void func_ImpersonateRestricted(void);
 extern void func_IntegrityLabels(void);
 extern void func_LogonProcess(void);
+extern void func_LogonSpecialAccount(void);
 extern void func_LogonSession(void);
 extern void func_LogonSessionEnd(void);
 extern void func_LogonUserNetwork(void);
@@ -36,6 +37,7 @@ extern void func_LookupAccountName(void);
 extern void func_LookupAccountSid(void);
 extern void func_MachineGuid(void);
 extern void func_NotifyBootConfigStatus(void);
+extern void func_WindowsVersionValues(void);
 extern void func_OpenTrace(void);
 extern void func_PrivilegeNames(void);
 extern void func_QueryServiceConfig(void);
@@ -49,16 +51,18 @@ extern void func_RegCreateKeyLink(void);
 extern void func_RegNotifyThreadAgnostic(void);
 extern void func_RegNotifyThreadExit(void);
 extern void func_RegLoadAppKey(void);
+extern void func_RegLoadMUIString(void);
 extern void func_RegOpenKeyExW(void);
 extern void func_RegOpenKeyTransacted(void);
 extern void func_RegQueryInfoKey(void);
+extern void func_RegQueryMultipleValues(void);
 extern void func_RegQueryValueExW(void);
 extern void func_RtlEncryptMemory(void);
 extern void func_SaferIdentifyLevel(void);
 extern void func_SaferLevels(void);
 extern void func_SaferRules(void);
 extern void func_SddlNullAcl(void);
-extern void func_Elevation(void);
+extern void func_SechostTraceForward(void);
 extern void func_SeclogonCaller(void);
 extern void func_ServiceArgs(void);
 extern void func_ServiceConfig2(void);
@@ -72,11 +76,13 @@ extern void func_StartServiceCtrlDispatcher(void);
 extern void func_TokenBnoIsolation(void);
 extern void func_TokenLinkedToken(void);
 extern void func_TokenLua(void);
+extern void func_RegVirtualization(void);
 extern void func_TraceEvents(void);
 extern void func_TokenDefaultPrivileges(void);
 extern void func_TokenIntegrity(void);
 extern void func_TokenIntegrityLevel(void);
 extern void func_TokenUac(void);
+extern void func_UacPolicy(void);
 extern void func_TraceGuids(void);
 extern void func_UserHiveAccess(void);
 
@@ -104,6 +110,7 @@ const struct test winetest_testlist[] =
     { "ImpersonateRestricted", func_ImpersonateRestricted },
     { "IntegrityLabels", func_IntegrityLabels },
     { "LogonProcess", func_LogonProcess },
+    { "LogonSpecialAccount", func_LogonSpecialAccount },
     { "LogonSession", func_LogonSession },
     { "LogonSessionEnd", func_LogonSessionEnd },
     { "LogonUserNetwork", func_LogonUserNetwork },
@@ -116,6 +123,7 @@ const struct test winetest_testlist[] =
     { "LookupAccountSid", func_LookupAccountSid },
     { "MachineGuid", func_MachineGuid },
     { "NotifyBootConfigStatus", func_NotifyBootConfigStatus },
+    { "WindowsVersionValues", func_WindowsVersionValues },
     { "OpenTrace", func_OpenTrace },
     { "PrivilegeNames", func_PrivilegeNames },
     { "QueryServiceConfig", func_QueryServiceConfig },
@@ -129,7 +137,9 @@ const struct test winetest_testlist[] =
     { "RegNotifyThreadAgnostic", func_RegNotifyThreadAgnostic },
     { "RegNotifyThreadExit", func_RegNotifyThreadExit },
     { "RegLoadAppKey", func_RegLoadAppKey },
+    { "RegLoadMUIString", func_RegLoadMUIString },
     { "RegQueryInfoKey", func_RegQueryInfoKey },
+    { "RegQueryMultipleValues", func_RegQueryMultipleValues },
     { "RegOpenKeyExW", func_RegOpenKeyExW },
     { "RegOpenKeyTransacted", func_RegOpenKeyTransacted },
     { "RegQueryValueExW", func_RegQueryValueExW },
@@ -138,7 +148,7 @@ const struct test winetest_testlist[] =
     { "SaferLevels", func_SaferLevels },
     { "SaferRules", func_SaferRules },
     { "SddlNullAcl", func_SddlNullAcl },
-    { "Elevation", func_Elevation },
+    { "SechostTraceForward", func_SechostTraceForward },
     { "SeclogonCaller", func_SeclogonCaller },
     { "ServiceArgs", func_ServiceArgs },
     { "ServiceConfig2", func_ServiceConfig2 },
@@ -152,11 +162,13 @@ const struct test winetest_testlist[] =
     { "TokenBnoIsolation", func_TokenBnoIsolation },
     { "TokenLinkedToken", func_TokenLinkedToken },
     { "TokenLua", func_TokenLua },
+    { "RegVirtualization", func_RegVirtualization },
     { "TraceEvents", func_TraceEvents },
     { "TokenDefaultPrivileges", func_TokenDefaultPrivileges },
     { "TokenIntegrity", func_TokenIntegrity },
     { "TokenIntegrityLevel", func_TokenIntegrityLevel },
     { "TokenUac", func_TokenUac },
+    { "UacPolicy", func_UacPolicy },
     { "TraceGuids", func_TraceGuids },
     { "UserHiveAccess", func_UserHiveAccess },
     { 0, 0 }

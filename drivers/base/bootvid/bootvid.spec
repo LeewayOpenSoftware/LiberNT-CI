@@ -1,9 +1,16 @@
 @ stdcall VidBitBlt(ptr long long)
+
+;; Always export this -version=0x602+ routine for easier cross-platform testing.
+@ stdcall VidBitBltEx(long long long long ptr)
+
 @ stdcall VidBufferToScreenBlt(ptr long long long long long)
 @ stdcall VidCleanUp()
 @ stdcall VidDisplayString(str)
 @ stdcall VidDisplayStringXY(str long long long)
+@ stdcall VidFlushCrashSurface(ptr long long long long)
 @ stdcall VidInitialize(long)
+@ stdcall VidQueryCrashResources()
+@ stdcall VidQueryCrashSurface(ptr)
 @ stdcall VidQueryDisplayInfo(ptr)
 @ stdcall VidQueryFrameBufferInfo(ptr)
 @ stdcall VidRenderStatusText(str ptr long long)

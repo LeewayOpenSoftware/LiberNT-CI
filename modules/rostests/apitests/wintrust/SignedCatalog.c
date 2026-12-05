@@ -607,6 +607,187 @@ TestImage(const BYTE *Digest, DWORD DigestSize)
     ok(Size == DigestSize && !memcmp(Hash, Digest, DigestSize), "unexpected file hash\n");
 }
 
+#ifndef szOID_NESTED_SIGNATURE
+#define szOID_NESTED_SIGNATURE "1.3.6.1.4.1.311.2.4.1"
+#endif
+
+/* Copies this image to Path and staples Signature into its certificate table */
+static
+BOOL
+StapleSignature(const WCHAR *Path, const BYTE *Signature, DWORD SignatureSize)
+{
+    WCHAR Self[MAX_PATH];
+    SIP_SUBJECTINFO Info;
+    GUID Subject = PeSubject;
+    DWORD Index = 0;
+    BOOL Ret;
+
+    GetModuleFileNameW(NULL, Self, RTL_NUMBER_OF(Self));
+    if (!CopyFileW(Self, Path, FALSE))
+        return FALSE;
+    ZeroMemory(&Info, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.pgSubjectType = &Subject;
+    Info.pwsFileName = Path;
+    Info.dwEncodingType = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+    Info.hFile = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (Info.hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Ret = CryptSIPPutSignedDataMsg(&Info, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, &Index, SignatureSize,
+                                   (BYTE *)Signature);
+    CloseHandle(Info.hFile);
+    return Ret;
+}
+
+static
+LONG
+VerifyImageFile(const WCHAR *Path, WINTRUST_SIGNATURE_SETTINGS *Settings)
+{
+    GUID Generic = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO File = { sizeof(File) };
+    WINTRUST_DATA Data = { sizeof(Data) };
+    LONG Ret;
+
+    File.pcwszFilePath = Path;
+    Data.dwUIChoice = WTD_UI_NONE;
+    Data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    Data.dwUnionChoice = WTD_CHOICE_FILE;
+    Data.pFile = &File;
+    Data.pSignatureSettings = Settings;
+    Data.dwStateAction = WTD_STATEACTION_VERIFY;
+    Ret = WinVerifyTrust(INVALID_HANDLE_VALUE, &Generic, &Data);
+    Data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(INVALID_HANDLE_VALUE, &Generic, &Data);
+    return Ret;
+}
+
+/* A trusted signature over something else (here the catalog's CTL) proves nothing about an
+ * image: neither as its signature nor as a nested one */
+static
+VOID
+TestStapledCatalog(VOID)
+{
+    WINTRUST_SIGNATURE_SETTINGS Settings = { sizeof(Settings) };
+    WCHAR Stapled[MAX_PATH], Nested[MAX_PATH];
+    CRYPT_ATTR_BLOB Value;
+    CRYPT_ATTRIBUTE Attribute = { (LPSTR)szOID_NESTED_SIGNATURE, 1, &Value };
+    CMSG_CTRL_ADD_SIGNER_UNAUTH_ATTR_PARA Para = { sizeof(Para), 0, { 0, NULL } };
+    BYTE *Catalog = NULL, *Primary = NULL, *Combined = NULL;
+    DWORD CatalogSize = 0, PrimarySize = 0, CombinedSize = 0, Encoding = 0;
+    SIP_SUBJECTINFO Info;
+    GUID Subject = PeSubject;
+    HCRYPTMSG Msg = NULL;
+    BOOL Ret;
+
+    swprintf(Stapled, RTL_NUMBER_OF(Stapled), L"%lslntwtstapled.exe", TempDir);
+    swprintf(Nested, RTL_NUMBER_OF(Nested), L"%lslntwtnested.exe", TempDir);
+    if (!ReadBytes(CatalogPath, &Catalog, &CatalogSize))
+    {
+        ok(FALSE, "Cannot read the signed catalog (%lu)\n", GetLastError());
+        return;
+    }
+
+    ok(StapleSignature(Stapled, Catalog, CatalogSize), "Cannot staple the catalog (%lu)\n", GetLastError());
+    ok_hex(VerifyImageFile(Stapled, NULL), TRUST_E_BAD_DIGEST);
+
+    /* The signed image's own signature, with the catalog's added as a nested signature */
+    ZeroMemory(&Info, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.pgSubjectType = &Subject;
+    Info.pwsFileName = ImagePath;
+    Info.dwEncodingType = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+    Info.hFile = CreateFileW(ImagePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    Ret = Info.hFile != INVALID_HANDLE_VALUE &&
+          CryptSIPGetSignedDataMsg(&Info, &Encoding, 0, &PrimarySize, NULL) &&
+          (Primary = HeapAlloc(GetProcessHeap(), 0, PrimarySize)) &&
+          CryptSIPGetSignedDataMsg(&Info, &Encoding, 0, &PrimarySize, Primary);
+    if (Info.hFile != INVALID_HANDLE_VALUE)
+        CloseHandle(Info.hFile);
+    Value.cbData = CatalogSize;
+    Value.pbData = Catalog;
+    Ret = Ret &&
+          CryptEncodeObject(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, PKCS_ATTRIBUTE, &Attribute, NULL,
+                            &Para.blob.cbData) &&
+          (Para.blob.pbData = HeapAlloc(GetProcessHeap(), 0, Para.blob.cbData)) &&
+          CryptEncodeObject(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, PKCS_ATTRIBUTE, &Attribute, Para.blob.pbData,
+                            &Para.blob.cbData) &&
+          (Msg = CryptMsgOpenToDecode(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL)) &&
+          CryptMsgUpdate(Msg, Primary, PrimarySize, TRUE) &&
+          CryptMsgControl(Msg, 0, CMSG_CTRL_ADD_SIGNER_UNAUTH_ATTR, &Para) &&
+          CryptMsgGetParam(Msg, CMSG_ENCODED_MESSAGE, 0, NULL, &CombinedSize) &&
+          (Combined = HeapAlloc(GetProcessHeap(), 0, CombinedSize)) &&
+          CryptMsgGetParam(Msg, CMSG_ENCODED_MESSAGE, 0, Combined, &CombinedSize) &&
+          StapleSignature(Nested, Combined, CombinedSize);
+    ok(Ret, "Cannot build the nested signature (%lu)\n", GetLastError());
+    if (Ret)
+    {
+        Settings.dwFlags = WSS_GET_SECONDARY_SIG_COUNT;
+        ok_hex(VerifyImageFile(Nested, &Settings), ERROR_SUCCESS);
+        ok_long(Settings.cSecondarySigs, 1);
+        Settings.dwFlags = WSS_VERIFY_SPECIFIC;
+        Settings.dwIndex = 1;
+        ok_hex(VerifyImageFile(Nested, &Settings), TRUST_E_BAD_DIGEST);
+    }
+
+    if (Msg)
+        CryptMsgClose(Msg);
+    HeapFree(GetProcessHeap(), 0, Combined);
+    HeapFree(GetProcessHeap(), 0, Para.blob.pbData);
+    HeapFree(GetProcessHeap(), 0, Primary);
+    HeapFree(GetProcessHeap(), 0, Catalog);
+    DeleteFileW(Nested);
+    DeleteFileW(Stapled);
+}
+
+#ifndef szOID_RSA_data
+#define szOID_RSA_data "1.2.840.113549.1.7.1"
+#endif
+
+/* The indirect-data bytes under the plain id-data OID still prove nothing about the
+ * image: Windows 11 fails content that is neither indirect data nor a catalog's CTL
+ * with CRYPT_E_BAD_MSG, splitting the rejection by content type */
+static
+VOID
+TestIdDataContent(VOID)
+{
+    WCHAR IdData[MAX_PATH], Self[MAX_PATH];
+    SIP_SUBJECTINFO Info;
+    GUID Subject = PeSubject;
+    SIP_INDIRECT_DATA *Indirect = NULL;
+    BYTE *Encoded = NULL, *Signed = NULL;
+    DWORD Size = 0, EncodedSize = 0, SignedSize = 0, Index = 0;
+    BOOL Ret;
+
+    swprintf(IdData, RTL_NUMBER_OF(IdData), L"%lslntwtiddata.exe", TempDir);
+    GetModuleFileNameW(NULL, Self, RTL_NUMBER_OF(Self));
+    ok(CopyFileW(Self, IdData, FALSE), "Cannot copy the image (%lu)\n", GetLastError());
+    ZeroMemory(&Info, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.pgSubjectType = &Subject;
+    Info.pwsFileName = IdData;
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+    Info.dwEncodingType = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+    Info.hFile = CreateFileW(IdData, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    Ret = Info.hFile != INVALID_HANDLE_VALUE &&
+          CryptSIPCreateIndirectData(&Info, &Size, NULL) &&
+          (Indirect = HeapAlloc(GetProcessHeap(), 0, Size)) &&
+          CryptSIPCreateIndirectData(&Info, &Size, Indirect) &&
+          CryptEncodeObject(X509_ASN_ENCODING, SPC_INDIRECT_DATA_CONTENT_STRUCT, Indirect, NULL, &EncodedSize) &&
+          (Encoded = HeapAlloc(GetProcessHeap(), 0, EncodedSize)) &&
+          CryptEncodeObject(X509_ASN_ENCODING, SPC_INDIRECT_DATA_CONTENT_STRUCT, Indirect, Encoded, &EncodedSize) &&
+          SignContent(szOID_RSA_data, Encoded, EncodedSize, NULL, &Signed, &SignedSize) &&
+          CryptSIPPutSignedDataMsg(&Info, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, &Index, SignedSize, Signed);
+    ok(Ret, "Cannot build the id-data signature (%lu)\n", GetLastError());
+    if (Info.hFile != INVALID_HANDLE_VALUE)
+        CloseHandle(Info.hFile);
+    if (Ret)
+        ok_hex(VerifyImageFile(IdData, NULL), CRYPT_E_BAD_MSG);
+    HeapFree(GetProcessHeap(), 0, Signed);
+    HeapFree(GetProcessHeap(), 0, Encoded);
+    HeapFree(GetProcessHeap(), 0, Indirect);
+    DeleteFileW(IdData);
+}
+
 static
 VOID
 TestUnalignedImage(VOID)
@@ -921,13 +1102,13 @@ typedef struct _TIMESTAMP_CASE
 
 static
 DWORD
-BuildTimeStampInfo(HCRYPTMSG Msg, const FILETIME *GenTime, BOOL Tamper, BYTE *Info)
+BuildTimeStampInfo(HCRYPTMSG Msg, const FILETIME *GenTime, BOOL Tamper, BOOL DoubleWrap, BYTE *Info)
 {
     static const BYTE Head[] = { 0x02, 0x01, 0x01, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x31, 0x30, 0x0d, 0x06, 0x09,
                                  0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20 };
     static const BYTE Serial[] = { 0x02, 0x01, 0x2a, 0x18, 0x11 };
     CMSG_SIGNER_INFO *Signer = NULL;
-    DWORD Size = 0, HashSize = 32, Length = 4;
+    DWORD Size = 0, HashSize = 32, Length = DoubleWrap ? 4 : 2;
     SYSTEMTIME Time;
     char Text[24];
 
@@ -956,16 +1137,26 @@ BuildTimeStampInfo(HCRYPTMSG Msg, const FILETIME *GenTime, BOOL Tamper, BYTE *In
             Time.wSecond);
     memcpy(Info + Length, Text, 17);
     Length += 17;
-    Info[0] = 0x04;
-    Info[1] = (BYTE)(Length - 2);
-    Info[2] = 0x30;
-    Info[3] = (BYTE)(Length - 4);
+    if (DoubleWrap)
+    {
+        /* The non-conformant shape: the TSTInfo inside a second OCTET STRING */
+        Info[0] = 0x04;
+        Info[1] = (BYTE)(Length - 2);
+        Info[2] = 0x30;
+        Info[3] = (BYTE)(Length - 4);
+    }
+    else
+    {
+        Info[0] = 0x30;
+        Info[1] = (BYTE)(Length - 2);
+    }
     return Length;
 }
 
 static
 BOOL
-AddTimeStampToken(HCRYPTMSG Msg, PCCERT_CONTEXT TokenSigner, const FILETIME *GenTime, BOOL Tamper)
+AddTimeStampToken(HCRYPTMSG Msg, PCCERT_CONTEXT TokenSigner, const FILETIME *GenTime, BOOL Tamper,
+                  BOOL DoubleWrap)
 {
     BYTE Info[128], TimeData[32], *Token = NULL, *Encoded = NULL;
     CRYPT_ATTR_BLOB TimeBlob = { sizeof(TimeData), TimeData }, TokenBlob;
@@ -979,7 +1170,7 @@ AddTimeStampToken(HCRYPTMSG Msg, PCCERT_CONTEXT TokenSigner, const FILETIME *Gen
     DWORD InfoSize, TokenSize = 0, EncodedSize = 0;
     BOOL Ret = FALSE;
 
-    InfoSize = BuildTimeStampInfo(Msg, GenTime, Tamper, Info);
+    InfoSize = BuildTimeStampInfo(Msg, GenTime, Tamper, DoubleWrap, Info);
     if (!InfoSize || !CryptEncodeObject(X509_ASN_ENCODING, PKCS_UTC_TIME, GenTime, TimeData, &TimeBlob.cbData))
         return FALSE;
     ZeroMemory(&Signer, sizeof(Signer));
@@ -1029,7 +1220,7 @@ AddTimeStampToken(HCRYPTMSG Msg, PCCERT_CONTEXT TokenSigner, const FILETIME *Gen
 static
 BOOL
 CreateTimestampedImage(PCCERT_CONTEXT Countersigner, const FILETIME *SigningTime, BOOL Tamper, BOOL OmitCert,
-                       BOOL Token)
+                       BOOL Token, BOOL DoubleWrap)
 {
     BYTE TimeData[32], *Encoded = NULL, *Signed = NULL, *Final = NULL;
     CRYPT_ATTR_BLOB TimeBlob = { sizeof(TimeData), TimeData };
@@ -1075,7 +1266,7 @@ CreateTimestampedImage(PCCERT_CONTEXT Countersigner, const FILETIME *SigningTime
         SignContent(SPC_INDIRECT_DATA_OBJID, Encoded, EncodedSize, OmitCert ? NULL : Countersigner, &Signed, &SignedSize) &&
         (Msg = CryptMsgOpenToDecode(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL)) &&
         CryptMsgUpdate(Msg, Signed, SignedSize, TRUE) &&
-        (Token ? AddTimeStampToken(Msg, Countersigner, SigningTime, Tamper) : CryptMsgCountersign(Msg, 0, 1, &Countersign)) &&
+        (Token ? AddTimeStampToken(Msg, Countersigner, SigningTime, Tamper, DoubleWrap) : CryptMsgCountersign(Msg, 0, 1, &Countersign)) &&
         CryptMsgGetParam(Msg, CMSG_ENCODED_MESSAGE, 0, NULL, &FinalSize) &&
         (Final = HeapAlloc(GetProcessHeap(), 0, FinalSize)) &&
         CryptMsgGetParam(Msg, CMSG_ENCODED_MESSAGE, 0, Final, &FinalSize))
@@ -1138,7 +1329,7 @@ TestTimestamp(VOID)
 
         winetest_push_context("case %lu", i);
         DeleteFileW(ImagePath);
-        ok(CreateTimestampedImage(*Cases[i].Countersigner, &SigningTime, Cases[i].Tamper, Cases[i].OmitCert, FALSE),
+        ok(CreateTimestampedImage(*Cases[i].Countersigner, &SigningTime, Cases[i].Tamper, Cases[i].OmitCert, FALSE, FALSE),
            "Cannot create the image (0x%lx)\n", GetLastError());
         File.pcwszFilePath = ImagePath;
         Data.dwUIChoice = WTD_UI_NONE;
@@ -1210,12 +1401,17 @@ TestTimeStampToken(VOID)
         LONG Result;
         BOOL GenTimeUsed;
         DWORD SignerType;
+        DWORD CounterSigners;
+        BOOL DoubleWrap;
     } Cases[] =
     {
-        { &Leaf, FALSE, FALSE, CERT_E_EXPIRED, FALSE, 0 },
-        { &Tsa, TRUE, FALSE, ERROR_SUCCESS, TRUE, SGNR_TYPE_TIMESTAMP },
-        { &Tsa, TRUE, TRUE, (LONG)0xdeadbeef, FALSE, 0 },
-        { &CodeSigner, TRUE, FALSE, CERT_E_EXPIRED, FALSE, 0 },
+        { &Leaf, FALSE, FALSE, CERT_E_EXPIRED, FALSE, 0, 1, FALSE },
+        { &Tsa, TRUE, FALSE, ERROR_SUCCESS, TRUE, SGNR_TYPE_TIMESTAMP, 1, FALSE },
+        { &Tsa, TRUE, TRUE, (LONG)NTE_BAD_HASH, FALSE, 0, 0, FALSE },
+        { &CodeSigner, TRUE, FALSE, CERT_E_EXPIRED, FALSE, 0, 0, FALSE },
+        /* A TSTInfo inside a second OCTET STRING is not an RFC 3161 timestamp:
+           Windows 11 rejects the token at parse and counts no countersigner */
+        { &Tsa, TRUE, FALSE, (LONG)0x8009310b, FALSE, 0, 0, TRUE },
     };
     GUID Generic = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     CRYPT_PROVIDER_DATA *ProvData;
@@ -1243,7 +1439,8 @@ TestTimeStampToken(VOID)
         winetest_push_context("case %lu", i);
         DeleteFileW(ImagePath);
         SigningCert = ExpiredSigner;
-        ok(CreateTimestampedImage(*Cases[i].Countersigner, &GenTime, Cases[i].Tamper, Cases[i].Token, Cases[i].Token),
+        ok(CreateTimestampedImage(*Cases[i].Countersigner, &GenTime, Cases[i].Tamper, Cases[i].Token, Cases[i].Token,
+                              Cases[i].DoubleWrap),
            "Cannot create the image (0x%lx)\n", GetLastError());
         SigningCert = NULL;
         File.pcwszFilePath = ImagePath;
@@ -1253,10 +1450,7 @@ TestTimeStampToken(VOID)
         Data.pFile = &File;
         Data.dwStateAction = WTD_STATEACTION_VERIFY;
         Ret = WinVerifyTrust(INVALID_HANDLE_VALUE, &Generic, &Data);
-        if (Cases[i].Result == (LONG)0xdeadbeef)
-            ok(Ret != ERROR_SUCCESS, "a timestamp with a forged imprint was trusted\n");
-        else
-            ok_hex(Ret, Cases[i].Result);
+        ok_hex(Ret, Cases[i].Result);
         ProvData = WTHelperProvDataFromStateData(Data.hWVTStateData);
         Signer = ProvData && ProvData->csSigners ? &ProvData->pasSigners[0] : NULL;
         ok(Signer != NULL, "no signer\n");
@@ -1265,7 +1459,7 @@ TestTimeStampToken(VOID)
             ok((CompareFileTime(&Signer->sftVerifyAsOf, &Expected) == 0) == Cases[i].GenTimeUsed,
                "signer verified as of %08lx%08lx\n", Signer->sftVerifyAsOf.dwHighDateTime,
                Signer->sftVerifyAsOf.dwLowDateTime);
-            ok_long(Signer->csCounterSigners, 1);
+            ok_long(Signer->csCounterSigners, Cases[i].CounterSigners);
             if (Signer->csCounterSigners)
                 ok_hex(Signer->pasCounterSigners[0].dwSignerType, Cases[i].SignerType);
         }
@@ -1362,7 +1556,7 @@ TestRevocation(VOID)
 
     /* The test certificates have no CRL distribution point, so a checked certificate is of unknown status */
     DeleteFileW(ImagePath);
-    ok(CreateTimestampedImage(Tsa, &SigningTime, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n", GetLastError());
+    ok(CreateTimestampedImage(Tsa, &SigningTime, FALSE, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n", GetLastError());
     CheckRevocation(WTD_REVOKE_NONE, 0, CERT_TRUST_REVOCATION_STATUS_UNKNOWN, 0, __LINE__);
     CheckRevocation(WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_NONE, 0, 0, __LINE__);
     CheckRevocation(WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_END_CERT, CERT_TRUST_REVOCATION_STATUS_UNKNOWN,
@@ -1392,14 +1586,14 @@ TestRevocation(VOID)
 
     /* Only timestamp countersigners skip revocation checking by default */
     DeleteFileW(ImagePath);
-    ok(CreateTimestampedImage(CodeSigner, &SigningTime, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n", GetLastError());
+    ok(CreateTimestampedImage(CodeSigner, &SigningTime, FALSE, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n", GetLastError());
     CheckRevocation(WTD_REVOKE_NONE, 0, CERT_TRUST_REVOCATION_STATUS_UNKNOWN, CERT_TRUST_REVOCATION_STATUS_UNKNOWN,
                     __LINE__);
 
     /* The chain asks for the usage of the action */
     DeleteFileW(ImagePath);
     SigningCert = Tsa;
-    ok(CreateTimestampedImage(Tsa, &SigningTime, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n", GetLastError());
+    ok(CreateTimestampedImage(Tsa, &SigningTime, FALSE, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n", GetLastError());
     SigningCert = NULL;
     Ret = VerifyImage(&Generic, WTD_REVOKE_NONE, 0, &Data, &File);
     ok_hex(Ret, CERT_E_WRONG_USAGE);
@@ -1469,6 +1663,8 @@ START_TEST(SignedCatalog)
     TestCatalogFile();
     ok(CreateSignedImage(szOID_NIST_sha256, 0, NULL, Digest, &DigestSize), "Cannot sign the image (%lu)\n", GetLastError());
     TestImage(Digest, DigestSize);
+    TestStapledCatalog();
+    TestIdDataContent();
     TestSha1Image();
     TestMsi();
     TestUnalignedImage();

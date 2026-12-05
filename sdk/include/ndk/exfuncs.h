@@ -155,6 +155,16 @@ NtAddAtom(
 NTSYSCALLAPI
 NTSTATUS
 NTAPI
+NtAddAtomEx(
+    _In_reads_bytes_opt_(AtomNameLength) PCWSTR AtomName,
+    _In_ ULONG AtomNameLength,
+    _Out_opt_ PRTL_ATOM Atom,
+    _In_ ULONG Flags
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
 NtAllocateReserveObject(
     _Out_ PHANDLE ReserveHandle,
     _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
@@ -351,6 +361,26 @@ NTAPI
 NtQueryDefaultLocale(
     _In_ BOOLEAN UserProfile,
     _Out_ PLCID DefaultLocaleId
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtGetNlsSectionPtr(
+    _In_ ULONG SectionType,
+    _In_ ULONG SectionData,
+    _In_opt_ PVOID ContextData,
+    _Out_ PVOID *SectionPointer,
+    _Out_ PSIZE_T SectionSize
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtInitializeNlsFiles(
+    _Out_ PVOID *BaseAddress,
+    _Out_ PLCID DefaultLocaleId,
+    _Out_opt_ PLARGE_INTEGER DefaultCasingTableSize
 );
 
 NTSYSCALLAPI
@@ -711,6 +741,16 @@ ZwAddAtom(
     _In_ PWSTR AtomName,
     _In_ ULONG AtomNameLength,
     _Inout_ PRTL_ATOM Atom
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwAddAtomEx(
+    _In_reads_bytes_opt_(AtomNameLength) PCWSTR AtomName,
+    _In_ ULONG AtomNameLength,
+    _Out_opt_ PRTL_ATOM Atom,
+    _In_ ULONG Flags
 );
 
 #ifdef NTOS_MODE_USER

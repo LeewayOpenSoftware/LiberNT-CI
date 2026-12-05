@@ -7,6 +7,7 @@ NtAccessCheckByTypeResultList 11
 NtAccessCheckByTypeResultListAndAuditAlarm 16
 NtAccessCheckByTypeResultListAndAuditAlarmByHandle 17
 NtAddAtom 3
+NtAddAtomEx 4
 NtAddBootEntry 2
 NtAddDriverEntry 2
 NtAdjustGroupsToken 6
@@ -37,6 +38,7 @@ NtConnectPort 8
 NtContinue 2
 NtCreateDebugObject 4
 NtCreateDirectoryObject 3
+NtCreateDirectoryObjectEx 5
 NtCreateEvent 5
 NtCreateEventPair 3
 NtCreateFile 11
@@ -91,11 +93,13 @@ NtFreeVirtualMemory 4
 NtFsControlFile 10
 NtGetContextThread 2
 NtGetDevicePowerState 2
+NtGetNlsSectionPtr 5
 NtGetPlugPlayEvent 4
 NtGetWriteWatch 7
 NtImpersonateAnonymousToken 1
 NtImpersonateClientOfPort 2
 NtImpersonateThread 3
+NtInitializeNlsFiles 3
 NtInitializeRegistry 1
 NtInitiatePowerAction 4
 NtIsProcessInJob 2
@@ -238,6 +242,7 @@ NtSetInformationJobObject 4
 NtSetInformationKey 4
 NtSetInformationObject 4
 NtSetInformationProcess 4
+NtSetInformationSymbolicLink 4
 NtSetInformationThread 4
 NtSetInformationToken 4
 NtSetIntervalProfile 2

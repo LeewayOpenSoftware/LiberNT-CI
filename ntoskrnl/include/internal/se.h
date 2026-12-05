@@ -85,6 +85,8 @@ typedef struct _TOKEN_AUDIT_POLICY_INFORMATION
 // Token flags private to the kernel, above the public TOKEN_* bits
 //
 #define TOKEN_LUA              0x00400000UL
+/* set by the LSA for a logon it judged elevated by what it holds; TokenElevation reports it */
+#define TOKEN_ELEVATED_LOGON   0x00800000UL
 
 //
 // Security descriptor internal helpers
@@ -506,7 +508,8 @@ SeSubProcessToken(
     _In_ PTOKEN Parent,
     _Out_ PTOKEN *Token,
     _In_ BOOLEAN InUse,
-    _In_ ULONG SessionId);
+    _In_ ULONG SessionId,
+    _In_ BOOLEAN InheritFromParent);
 
 NTSTATUS
 NTAPI
@@ -705,6 +708,12 @@ NTAPI
 SepMandatorySidFromRid(
     _In_ ULONG Rid);
 
+PSID
+NTAPI
+SepMandatorySidFromRidBuffered(
+    _In_ ULONG Rid,
+    _Out_ PSID Buffer);
+
 NTSTATUS
 NTAPI
 SepCopyLowBoxInfo(
@@ -885,6 +894,11 @@ SeTokenOpenAccessAllowed(
 BOOLEAN
 NTAPI
 SepRmLogonSessionHasFullToken(
+    _In_ PTOKEN Token);
+
+BOOLEAN
+NTAPI
+SepTokenHasAdminClassGroup(
     _In_ PTOKEN Token);
 
 NTSTATUS

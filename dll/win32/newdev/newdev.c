@@ -24,6 +24,8 @@
 #include "driver_cache.h"
 
 #include <cfgmgr32.h>
+#include <initguid.h>
+#include <devguid.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <winnls.h>
@@ -766,6 +768,155 @@ InstallNeedsReboot(
     return (InstallParams.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT)) != 0;
 }
 
+static BOOL
+IdListContains(
+    IN LPCWSTR List OPTIONAL,
+    IN LPCWSTR Id)
+{
+    for (; List && *List; List += wcslen(List) + 1)
+    {
+        if (!_wcsicmp(List, Id))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static LPWSTR
+GetDeviceIds(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData,
+    IN DWORD Property)
+{
+    DWORD Size = 0;
+    LPWSTR Ids;
+
+    if (SetupDiGetDeviceRegistryPropertyW(DeviceInfoSet, DeviceInfoData, Property, NULL, NULL, 0, &Size) ||
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+    {
+        return NULL;
+    }
+
+    Ids = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size + 2 * sizeof(WCHAR));
+    if (Ids && !SetupDiGetDeviceRegistryPropertyW(DeviceInfoSet, DeviceInfoData, Property, NULL, (PBYTE)Ids, Size, NULL))
+    {
+        HeapFree(GetProcessHeap(), 0, Ids);
+        Ids = NULL;
+    }
+    return Ids;
+}
+
+static BOOL
+ExtensionMatchesDevice(
+    IN HINF hInf,
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData)
+{
+    WCHAR Models[LINE_LEN], Id[MAX_DEVICE_ID_LEN];
+    INFCONTEXT Manufacturer, Device;
+    LPWSTR HardwareIds, CompatibleIds;
+    DWORD Field, Count;
+    BOOL Found, Match = FALSE;
+
+    HardwareIds = GetDeviceIds(DeviceInfoSet, DeviceInfoData, SPDRP_HARDWAREID);
+    CompatibleIds = GetDeviceIds(DeviceInfoSet, DeviceInfoData, SPDRP_COMPATIBLEIDS);
+
+    for (Found = SetupFindFirstLineW(hInf, L"Manufacturer", NULL, &Manufacturer);
+         Found && !Match && (HardwareIds || CompatibleIds);
+         Found = SetupFindNextLine(&Manufacturer, &Manufacturer))
+    {
+        if (!SetupDiGetActualModelsSectionW(&Manufacturer, NULL, Models, _countof(Models), NULL, NULL) ||
+            !SetupFindFirstLineW(hInf, Models, NULL, &Device))
+        {
+            continue;
+        }
+
+        do
+        {
+            Count = SetupGetFieldCount(&Device);
+            for (Field = 2; Field <= Count && !Match; Field++)
+            {
+                Match = SetupGetStringFieldW(&Device, Field, Id, _countof(Id), NULL) &&
+                        (IdListContains(HardwareIds, Id) || IdListContains(CompatibleIds, Id));
+            }
+        } while (!Match && SetupFindNextLine(&Device, &Device));
+    }
+
+    HeapFree(GetProcessHeap(), 0, HardwareIds);
+    HeapFree(GetProcessHeap(), 0, CompatibleIds);
+    return Match;
+}
+
+/* The base driver installed again brings the device the extensions that now match it */
+static BOOL
+ReapplyInstalledDriver(
+    IN PDEVINSTDATA DevInstData)
+{
+    SP_DEVINSTALL_PARAMS_W Params;
+
+    Params.cbSize = sizeof(Params);
+    if (!SetupDiGetDeviceInstallParamsW(DevInstData->hDevInfo, &DevInstData->devInfoData, &Params))
+        return FALSE;
+    Params.Flags &= ~DI_ENUMSINGLEINF;
+    Params.FlagsEx |= DI_FLAGSEX_INSTALLEDDRIVER;
+    Params.DriverPath[0] = UNICODE_NULL;
+    if (!SetupDiSetDeviceInstallParamsW(DevInstData->hDevInfo, &DevInstData->devInfoData, &Params))
+        return FALSE;
+
+    SetupDiDestroyDriverInfoList(DevInstData->hDevInfo, &DevInstData->devInfoData, SPDIT_COMPATDRIVER);
+    if (!SetupDiBuildDriverInfoList(DevInstData->hDevInfo, &DevInstData->devInfoData, SPDIT_COMPATDRIVER))
+        return FALSE;
+
+    DevInstData->drvInfoData.cbSize = sizeof(DevInstData->drvInfoData);
+    if (!SetupDiEnumDriverInfoW(DevInstData->hDevInfo, &DevInstData->devInfoData, SPDIT_COMPATDRIVER, 0,
+                                &DevInstData->drvInfoData))
+    {
+        return FALSE;
+    }
+
+    return InstallCurrentDriver(DevInstData);
+}
+
+/* An extension package goes on every present device that has a base driver and that it matches (Using an Extension INF File) */
+static DWORD
+InstallExtensionOnDevices(
+    IN PDEVINSTDATA DevInstData,
+    IN LPCWSTR InfPath,
+    OUT PBOOL NeedReboot OPTIONAL)
+{
+    WCHAR Driver[MAX_PATH];
+    DWORD Error = ERROR_SUCCESS;
+    HINF hInf;
+    DWORD i;
+
+    hInf = SetupOpenInfFileW(InfPath, NULL, INF_STYLE_WIN4, NULL);
+    if (hInf == INVALID_HANDLE_VALUE)
+        return GetLastError();
+
+    DevInstData->devInfoData.cbSize = sizeof(SP_DEVINFO_DATA);
+    for (i = 0; SetupDiEnumDeviceInfo(DevInstData->hDevInfo, i, &DevInstData->devInfoData); i++)
+    {
+        if (!SetupDiGetDeviceRegistryPropertyW(DevInstData->hDevInfo, &DevInstData->devInfoData, SPDRP_DRIVER, NULL,
+                                               (PBYTE)Driver, sizeof(Driver), NULL) ||
+            !ExtensionMatchesDevice(hInf, DevInstData->hDevInfo, &DevInstData->devInfoData))
+        {
+            continue;
+        }
+
+        if (!ReapplyInstalledDriver(DevInstData))
+        {
+            if (Error == ERROR_SUCCESS)
+                Error = GetLastError();
+            continue;
+        }
+
+        if (NeedReboot && InstallNeedsReboot(DevInstData))
+            *NeedReboot = TRUE;
+    }
+
+    SetupCloseInfFile(hInf);
+    return Error;
+}
+
 BOOL WINAPI
 DiInstallDriverW(
     IN HWND hwndParent OPTIONAL,
@@ -774,7 +925,8 @@ DiInstallDriverW(
     OUT PBOOL NeedReboot OPTIONAL)
 {
     DEVINSTDATA DevInstData;
-    WCHAR FullInfPath[MAX_PATH];
+    WCHAR FullInfPath[MAX_PATH], ClassName[MAX_CLASS_NAME_LEN];
+    GUID ClassGuid;
     DWORD Length;
     DWORD Error = ERROR_SUCCESS;
     DWORD i;
@@ -818,6 +970,15 @@ DiInstallDriverW(
     DevInstData.hDevInfo = SetupDiGetClassDevsW(NULL, NULL, hwndParent, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     if (DevInstData.hDevInfo == INVALID_HANDLE_VALUE)
         return FALSE;
+
+    if (SetupDiGetINFClassW(FullInfPath, &ClassGuid, ClassName, _countof(ClassName), NULL) &&
+        IsEqualGUID(&ClassGuid, &GUID_DEVCLASS_EXTENSION))
+    {
+        Error = InstallExtensionOnDevices(&DevInstData, FullInfPath, NeedReboot);
+        SetupDiDestroyDeviceInfoList(DevInstData.hDevInfo);
+        SetLastError(Error);
+        return Error == ERROR_SUCCESS;
+    }
 
     DevInstData.devInfoData.cbSize = sizeof(SP_DEVINFO_DATA);
     for (i = 0; SetupDiEnumDeviceInfo(DevInstData.hDevInfo, i, &DevInstData.devInfoData); i++)
@@ -1860,8 +2021,15 @@ InstallCurrentDriver(
 static VOID
 RunDeviceRunOnceEntries(VOID)
 {
+    /* One pass over the entries present now: a command that requeues itself runs at the next logon */
+    struct
+    {
+        WCHAR Name[256];
+        WCHAR Command[1024];
+    } *Entries;
+    const DWORD MaxEntries = 64;
+    DWORD Count = 0, Index, i;
     HKEY hKey;
-    DWORD Index = 0;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                       L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
@@ -1872,30 +2040,43 @@ RunDeviceRunOnceEntries(VOID)
         return;
     }
 
-    for (;;)
+    Entries = HeapAlloc(GetProcessHeap(), 0, MaxEntries * sizeof(*Entries));
+    if (!Entries)
     {
-        WCHAR Name[256], Command[1024], Expanded[1024];
-        DWORD NameLength = _countof(Name), DataSize = sizeof(Command) - sizeof(WCHAR), Type;
-        STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
-        PROCESS_INFORMATION ProcessInfo;
+        RegCloseKey(hKey);
+        return;
+    }
+
+    for (Index = 0; Count < MaxEntries; Index++)
+    {
+        DWORD NameLength = _countof(Entries[Count].Name);
+        DWORD DataSize = sizeof(Entries[Count].Command) - sizeof(WCHAR);
+        DWORD Type;
         LONG rc;
 
-        rc = RegEnumValueW(hKey, Index, Name, &NameLength, NULL, &Type, (LPBYTE)Command, &DataSize);
+        rc = RegEnumValueW(hKey, Index, Entries[Count].Name, &NameLength, NULL, &Type,
+                           (LPBYTE)Entries[Count].Command, &DataSize);
         if (rc == ERROR_MORE_DATA)
-        {
-            Index++;
             continue;
-        }
         if (rc != ERROR_SUCCESS)
             break;
-        Command[DataSize / sizeof(WCHAR)] = UNICODE_NULL;
-        if ((Type != REG_SZ && Type != REG_EXPAND_SZ) || _wcsnicmp(Command, L"rundll32", 8) != 0)
+        Entries[Count].Command[DataSize / sizeof(WCHAR)] = UNICODE_NULL;
+        if ((Type != REG_SZ && Type != REG_EXPAND_SZ) ||
+            _wcsnicmp(Entries[Count].Command, L"rundll32", 8) != 0)
         {
-            Index++;
             continue;
         }
-        RegDeleteValueW(hKey, Name);
-        if (!ExpandEnvironmentStringsW(Command, Expanded, _countof(Expanded)))
+        Count++;
+    }
+
+    for (i = 0; i < Count; i++)
+    {
+        STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+        PROCESS_INFORMATION ProcessInfo;
+        WCHAR Expanded[1024];
+
+        RegDeleteValueW(hKey, Entries[i].Name);
+        if (!ExpandEnvironmentStringsW(Entries[i].Command, Expanded, _countof(Expanded)))
             continue;
         TRACE("Running %s\n", debugstr_w(Expanded));
         if (CreateProcessW(NULL, Expanded, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
@@ -1905,6 +2086,8 @@ RunDeviceRunOnceEntries(VOID)
             CloseHandle(ProcessInfo.hProcess);
         }
     }
+
+    HeapFree(GetProcessHeap(), 0, Entries);
     RegCloseKey(hKey);
 }
 

@@ -162,7 +162,7 @@
 @ stdcall -version=0x501-0x502 LdrFindCreateProcessManifest(long ptr ptr long ptr)
 @ stdcall LdrFindEntryForAddress(ptr ptr)
 @ stdcall LdrFindResourceDirectory_U(ptr ptr long ptr)
-@ stdcall -stub LdrFindResourceEx_U(ptr ptr ptr ptr ptr) ; 5.1 and higher
+@ stdcall LdrFindResourceEx_U(long ptr ptr long ptr) ; 5.1 and higher
 @ stdcall LdrFindResource_U(ptr ptr long ptr)
 @ stdcall LdrFlushAlternateResourceModules()
 @ stdcall LdrGetDllHandle(wstr ptr ptr ptr)
@@ -233,6 +233,7 @@
 @ stdcall NtAccessCheckByTypeResultListAndAuditAlarmByHandle(ptr ptr ptr ptr ptr ptr ptr long long long ptr long ptr long ptr ptr ptr)
 @ stdcall -stub -version=0x600+ NtAcquireCMFViewOwnership(ptr ptr long) ; doesn't exist on Win11
 @ stdcall NtAddAtom(ptr long ptr)
+@ stdcall -version=0x602+ NtAddAtomEx(ptr long ptr long)
 @ stdcall NtAddBootEntry(ptr long)
 @ stdcall NtAddDriverEntry(ptr long) ; 5.2 and higher
 @ stdcall NtAdjustGroupsToken(long long ptr long ptr ptr)
@@ -296,6 +297,7 @@
 @ stdcall -version=0xA00+ NtConvertBetweenAuxiliaryCounterAndPerformanceCounter(long ptr ptr ptr)
 @ stdcall NtCreateDebugObject(ptr long ptr long)
 @ stdcall NtCreateDirectoryObject(long long long)
+@ stdcall NtCreateDirectoryObjectEx(ptr long ptr ptr long)
 @ stdcall -version=0x600+ NtCreateEnlistment(ptr long ptr ptr ptr long long ptr)
 @ stdcall NtCreateEvent(long long long long long)
 @ stdcall NtCreateEventPair(ptr long ptr)
@@ -583,6 +585,7 @@
 @ stdcall NtSetInformationObject(ptr long ptr long)
 @ stdcall NtSetInformationProcess(ptr long ptr long)
 @ stdcall -version=0x600+ NtSetInformationResourceManager(ptr long ptr long)
+@ stdcall NtSetInformationSymbolicLink(ptr long ptr long)
 @ stdcall NtSetInformationThread(ptr long ptr long)
 @ stdcall NtSetInformationVirtualMemory(ptr long ptr ptr ptr long)
 @ stdcall NtSetInformationToken(ptr long ptr long)
@@ -928,7 +931,7 @@
 @ stdcall RtlFillMemory(ptr long long)
 @ stdcall -arch=!x86_64 RtlFillMemoryUlong(ptr long long)
 @ stdcall RtlFinalReleaseOutOfProcessMemoryStream(ptr)
-@ stdcall -stub -version=0x600+ RtlFindAceByType(long long ptr)
+@ stdcall -version=0x600+ RtlFindAceByType(long long ptr)
 @ stdcall RtlFindActivationContextSectionGuid(long ptr long ptr ptr)
 @ stdcall RtlFindActivationContextSectionString(long ptr long ptr ptr)
 @ stdcall RtlFindCharInUnicodeString(long ptr ptr ptr)
@@ -1203,7 +1206,7 @@
 @ stdcall RtlQueryDepthSList(ptr)
 @ stdcall -version=0x600+ RtlQueryDynamicTimeZoneInformation(ptr)
 @ stdcall -stub -version=0x600+ RtlQueryElevationFlags(ptr)
-@ stdcall -version=0x600+ RtlQueryEnvironmentVariable(ptr ptr long ptr long ptr)
+@ stdcall -version=0x600+ RtlQueryEnvironmentVariable(ptr ptr ptr ptr ptr ptr)
 @ stdcall RtlQueryEnvironmentVariable_U(ptr ptr ptr)
 @ stdcall RtlQueryHeapInformation(long long ptr long ptr)
 @ stdcall RtlQueryInformationAcl(ptr ptr long long)
@@ -1282,7 +1285,7 @@
 @ stdcall RtlSetDaclSecurityDescriptor(ptr long ptr long)
 @ stdcall -stub -version=0x600+ RtlSetDynamicTimeZoneInformation(long)
 @ stdcall RtlSetEnvironmentStrings(wstr long)
-@ stdcall -stub -version=0x600+ RtlSetEnvironmentVar(ptr ptr long ptr long)
+@ stdcall -version=0x600+ RtlSetEnvironmentVar(ptr ptr ptr ptr ptr)
 @ stdcall RtlSetEnvironmentVariable(ptr ptr ptr)
 @ stdcall -version=0x600+ RtlSetExtendedFeaturesMask(ptr int64)
 @ stdcall RtlSetGroupSecurityDescriptor(ptr ptr long)
@@ -1549,6 +1552,7 @@
 @ stdcall ZwAccessCheckByTypeResultListAndAuditAlarmByHandle(ptr ptr ptr ptr ptr ptr ptr long long long ptr long ptr long ptr ptr ptr)
 @ stub -version=0x600+ ZwAcquireCMFViewOwnership
 @ stdcall ZwAddAtom(ptr long ptr)
+@ stdcall -version=0x602+ ZwAddAtomEx(ptr long ptr long)
 @ stdcall ZwAddBootEntry(ptr long)
 @ stdcall ZwAddDriverEntry(ptr long)
 @ stdcall ZwAdjustGroupsToken(long long long long long long)
@@ -1607,6 +1611,7 @@
 @ stdcall ZwContinue(ptr long)
 @ stdcall ZwCreateDebugObject(ptr long ptr long)
 @ stdcall ZwCreateDirectoryObject(long long long)
+@ stdcall ZwCreateDirectoryObjectEx(ptr long ptr ptr long)
 @ stdcall -version=0x600+ ZwCreateEnlistment(ptr long ptr ptr ptr long long ptr) NtCreateEnlistment
 @ stdcall ZwCreateEvent(long long long long long)
 @ stdcall ZwCreateEventPair(ptr long ptr)
@@ -1691,14 +1696,14 @@
 @ stdcall -stub -version=0x600+ ZwGetMUIRegistryInfo(long ptr ptr)
 @ stdcall -version=0x600+ ZwGetNextProcess(ptr long long long ptr)
 @ stdcall -version=0x600+ ZwGetNextThread(ptr ptr long long long ptr)
-@ stdcall -version=0x600+ ZwGetNlsSectionPtr(long long ptr ptr ptr) NtGetNlsSectionPtr
+@ stdcall -version=0x600+ ZwGetNlsSectionPtr(long long ptr ptr ptr)
 @ stdcall -version=0x600+ ZwGetNotificationResourceManager(ptr ptr long ptr ptr long ptr) NtGetNotificationResourceManager
 @ stdcall ZwGetPlugPlayEvent(long long ptr long)
 @ stdcall ZwGetWriteWatch(long long ptr long ptr ptr ptr)
 @ stdcall ZwImpersonateAnonymousToken(ptr)
 @ stdcall ZwImpersonateClientOfPort(ptr ptr)
 @ stdcall ZwImpersonateThread(ptr ptr ptr)
-@ stdcall -stub -version=0x600+ ZwInitializeNlsFiles(ptr ptr ptr ptr)
+@ stdcall -version=0x600+ ZwInitializeNlsFiles(ptr ptr ptr)
 @ stdcall ZwInitializeRegistry(long)
 @ stdcall ZwInitiatePowerAction(long long long long)
 @ stdcall ZwIsProcessInJob(long long)
@@ -1888,6 +1893,7 @@
 @ stdcall ZwSetInformationObject(long long ptr long)
 @ stdcall ZwSetInformationProcess(long long long long)
 @ stdcall -version=0x600+ ZwSetInformationResourceManager(ptr long ptr long) NtSetInformationResourceManager
+@ stdcall ZwSetInformationSymbolicLink(ptr long ptr long)
 @ stdcall ZwSetInformationThread(long long ptr long)
 @ stdcall ZwSetInformationToken(long long ptr long)
 @ stdcall -version=0x600+ ZwSetInformationTransaction(ptr long ptr long) NtSetInformationTransaction

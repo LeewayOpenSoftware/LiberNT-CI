@@ -225,14 +225,17 @@ STRINGTABLE
 BEGIN
     IDS_STATUS_YES "Sì"
     IDS_STATUS_NO "No"
-    IDS_STATUS_DISK_HEALTHY "Integro"
-    IDS_STATUS_DISK_SICK "A rischio"
-    IDS_STATUS_UNAVAILABLE "NON DISPONIBILE"
     IDS_STATUS_ONLINE "Online"
     IDS_STATUS_OFFLINE "Offline"
-    IDS_STATUS_NO_MEDIA "Nessun Media"
-    IDS_INFO_BOOT "Boot"
-    IDS_INFO_SYSTEM "System"
+    IDS_STATUS_VOLUME_HEALTHY "Integro"
+    IDS_STATUS_VOLUME_FAILED "A rischio"
+    IDS_STATUS_VOLUME_NO_MEDIA "Nessun Media"
+    IDS_STATUS_VOLUME_REBUILD "Rebuild"
+    IDS_STATUS_VOLUME_UNUSABLE "NON DISPONIBILE"
+    IDS_INFO_VOLUME_BOOT "Boot"
+    IDS_INFO_VOLUME_SYSTEM "System"
+    IDS_INFO_VOLUME_HIDDEN "Hidden"
+    IDS_INFO_VOLUME_OFFLINE "Offline"
 END
 
 /* CMD Messages for commands */
@@ -325,6 +328,8 @@ STRINGTABLE
 BEGIN
     IDS_ERROR_MSG_NO_SCRIPT "Errore apertura script: %s\n"
     IDS_ERROR_MSG_BAD_ARG "Errore nel processare l'argomento: %s\n"
+    IDS_ERROR_NOT_SUPPORTED "\nVirtual Disk Service error:\nThe operation is not supported by the object.\n\n"
+    IDS_ERROR_ENCOUNTERED "\nDiskPart has encountered an error: %s\nSee the System Event Log for more information.\n\n"
     IDS_ERROR_INVALID_ARGS "Argomenti non validi\n"
     IDS_ERROR_NO_MEDIUM "Nessun medium nel dispositivo.\n"
 END

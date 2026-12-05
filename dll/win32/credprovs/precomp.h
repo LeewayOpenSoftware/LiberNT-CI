@@ -26,15 +26,16 @@
 
 #include "resource.h"
 
+/* Field IDs follow the Win11 password provider FieldTable (sparse). */
 enum
 {
-    PWFIELD_FRIENDLY_NAME,
-    PWFIELD_USER_NAME,
-    PWFIELD_PASSWORD,
-    PWFIELD_NEW_PASSWORD,
-    PWFIELD_CONFIRM_PASSWORD,
-    PWFIELD_SUBMIT,
-    PWFIELD_PROVIDER_LABEL,
+    PWFIELD_FRIENDLY_NAME = 0,
+    PWFIELD_USER_NAME = 1,
+    PWFIELD_PASSWORD = 2,
+    PWFIELD_NEW_PASSWORD = 3,
+    PWFIELD_CONFIRM_PASSWORD = 4,
+    PWFIELD_SUBMIT = 12,
+    PWFIELD_PROVIDER_LABEL = 15,
     PWFIELD_COUNT
 };
 
@@ -50,6 +51,7 @@ typedef struct _PWCREDENTIAL
     CREDENTIAL_PROVIDER_USAGE_SCENARIO Scenario;
     ICredentialProviderCredentialEvents *Events;
     BOOL KnownUser;
+    BOOL BlankPassword;
     LPWSTR Sid;
     WCHAR Text[PWFIELD_COUNT][PWFIELD_TEXT_CHARS];
 } PWCREDENTIAL;
@@ -57,10 +59,13 @@ typedef struct _PWCREDENTIAL
 extern HINSTANCE CredProvsInstance;
 extern LONG CredProvsObjects;
 
+BOOL PasswordProvider_IsKnownFieldId(_In_ DWORD Id);
+
 HRESULT PasswordProvider_Create(_In_ REFIID riid, _Outptr_ void **ppv);
 HRESULT PasswordCredential_Create(_In_ CREDENTIAL_PROVIDER_USAGE_SCENARIO Scenario,
                                   _In_opt_ ICredentialProviderUser *User,
                                   _In_opt_ PCWSTR PrefillUserName,
                                   _Outptr_ PWCREDENTIAL **Credential);
 BOOL PasswordProvider_IsKnownScenario(_In_ CREDENTIAL_PROVIDER_USAGE_SCENARIO Scenario);
+BOOL PasswordProvider_SidHasBlankPassword(_In_ PCWSTR SidString);
 HRESULT PasswordProvider_DupString(_In_ PCWSTR Source, _Outptr_ LPWSTR *Out);

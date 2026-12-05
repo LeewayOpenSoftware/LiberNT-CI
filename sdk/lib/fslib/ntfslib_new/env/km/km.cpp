@@ -92,9 +92,11 @@ static NTSTATUS WriteDisk(_In_ PDEVICE_OBJECT DeviceObject, _In_ ULONGLONG Offse
 /*
  * Every metadata lookup otherwise costs a synchronous disk round trip, and
  * directory walks revisit the same index and MFT blocks constantly. A small
- * direct-mapped cache of fixed blocks removes the repeats. Writes go straight
- * to the disk and drop whatever they overlap, so the cache never holds data
- * the volume does not.
+ * direct-mapped cache of fixed blocks removes the repeats. It is write-back:
+ * a metadata write may stay dirty in its slot until the lazy worker, the
+ * dirty limit, a flush or volume teardown writes it out, and blocks go out in
+ * slot order rather than in the order they were modified. Nothing journals
+ * these writes, so a crash can leave any subset of them on the disk.
  */
 #define NTFS_CACHE_BLOCK_SHIFT 12
 #define NTFS_CACHE_BLOCK_SIZE  (1UL << NTFS_CACHE_BLOCK_SHIFT)
@@ -1697,6 +1699,66 @@ ReadDisk(_In_ PDEVICE_OBJECT DeviceObject,
     return Status;
 }
 
+#ifdef NTFS_J36_HOOK
+/* J36 device-write fault injection (TEST ONLY; compiled only under NTFS_J36_HOOK,
+ * which no product build defines). An armed block offset makes the next WriteDisk
+ * that covers it fail once with STATUS_IO_DEVICE_ERROR, to exercise the barrier's
+ * fail-closed path. */
+static volatile LONGLONG NtfsJ36FailOffset = -1;
+
+static BOOLEAN
+NtfsJ36ShouldFail(_In_ ULONGLONG Offset, _In_ ULONG Length)
+{
+    LONGLONG Armed = NtfsJ36FailOffset;
+
+    if (Armed >= 0 &&
+        (ULONGLONG)Armed >= Offset && (ULONGLONG)Armed < Offset + Length)
+    {
+        /* Disarm so exactly one write fails. */
+        return (InterlockedCompareExchange64(&NtfsJ36FailOffset, -1, Armed) == Armed);
+    }
+    return FALSE;
+}
+
+void
+NtfsJ36ArmFailBlockContext(_In_opt_ void* Context, _In_ ULONGLONG Offset)
+{
+    UNREFERENCED_PARAMETER(Context);
+    InterlockedExchange64(&NtfsJ36FailOffset, (LONGLONG)Offset);
+}
+
+void
+NtfsJ36ReadConfigContext(_In_opt_ void* Context, _Out_ long* RecordN, _Out_ long* BitmapN)
+{
+    RTL_QUERY_REGISTRY_TABLE Table[3];
+    ULONG Zero = 0;
+    ULONG Rec = 0;
+    ULONG Bmp = 0;
+
+    UNREFERENCED_PARAMETER(Context);
+    *RecordN = 0;
+    *BitmapN = 0;
+
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[0].Name = L"NtfsJ36FailRecordWrite";
+    Table[0].EntryContext = &Rec;
+    Table[0].DefaultType = REG_DWORD;
+    Table[0].DefaultData = &Zero;
+    Table[0].DefaultLength = sizeof(ULONG);
+    Table[1].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[1].Name = L"NtfsJ36FailBitmapWrite";
+    Table[1].EntryContext = &Bmp;
+    Table[1].DefaultType = REG_DWORD;
+    Table[1].DefaultData = &Zero;
+    Table[1].DefaultLength = sizeof(ULONG);
+    (void)RtlQueryRegistryValues(RTL_REGISTRY_CONTROL, L"FileSystem",
+                                 Table, NULL, NULL);
+    *RecordN = (long)Rec;
+    *BitmapN = (long)Bmp;
+}
+#endif
+
 NTSTATUS
 WriteDisk(_In_ PDEVICE_OBJECT DeviceObject,
           _In_ ULONGLONG Offset,
@@ -1705,6 +1767,12 @@ WriteDisk(_In_ PDEVICE_OBJECT DeviceObject,
           _In_ ULONG StackFlags)
 {
     NTSTATUS Status;
+
+#ifdef NTFS_J36_HOOK
+    if (NtfsJ36ShouldFail(Offset, Length))
+        return STATUS_IO_DEVICE_ERROR;
+#endif
+
     do
     {
         ULONG Chunk = min(Length, NTFS_DISK_IO_CHUNK_SIZE);
@@ -2110,6 +2178,58 @@ NtfsBarrierCancelContext(_In_opt_ void* Context,
     }
     ExReleaseFastMutex(&NtfsCacheMutex);
 }
+#ifdef NTFS_J31C_HOOK
+void
+NtfsJ31cReadControlContext(_In_opt_ void* Context,
+                           _Out_ long* HaltRecord,
+                           _Out_ long* EmulateBase)
+{
+    RTL_QUERY_REGISTRY_TABLE Table[3];
+    ULONG Zero = 0;
+    ULONG Halt = 0;
+    ULONG Emu = 0;
+
+    UNREFERENCED_PARAMETER(Context);
+    *HaltRecord = 0;
+    *EmulateBase = 0;
+
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[0].Name = L"NtfsJ31cHaltRecord";
+    Table[0].EntryContext = &Halt;
+    Table[0].DefaultType = REG_DWORD;
+    Table[0].DefaultData = &Zero;
+    Table[0].DefaultLength = sizeof(ULONG);
+    Table[1].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[1].Name = L"NtfsJ31cEmulateBase";
+    Table[1].EntryContext = &Emu;
+    Table[1].DefaultType = REG_DWORD;
+    Table[1].DefaultData = &Zero;
+    Table[1].DefaultLength = sizeof(ULONG);
+
+    (void)RtlQueryRegistryValues(RTL_REGISTRY_CONTROL,
+                                 L"FileSystem",
+                                 Table,
+                                 NULL,
+                                 NULL);
+    *HaltRecord = (long)Halt;
+    *EmulateBase = (long)Emu;
+}
+
+void
+NtfsJ31cResetNowContext(_In_opt_ void* Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+#if defined(_M_AMD64) || defined(_M_IX86)
+    _disable();
+    /* ICH/PCH reset control port: full reset, discarding the write-back cache. */
+    WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)0xCF9, 0x02);
+    WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)0xCF9, 0x0E);
+#endif
+    for (;;)
+        KeStallExecutionProcessor(1000000);
+}
+#endif
 
 NTSTATUS
 NtfsFlushVolumeContext(_In_opt_ void* Context)

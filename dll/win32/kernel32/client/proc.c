@@ -16,6 +16,8 @@
 #define NDEBUG
 #include <debug.h>
 
+#define THREAD_ALL_ACCESS_NT6 (STANDARD_RIGHTS_REQUIRED|SYNCHRONIZE|0xFFFF)
+
 /* GLOBALS *******************************************************************/
 
 UNICODE_STRING BaseUnicodeCommandLine;
@@ -1622,64 +1624,10 @@ TerminateProcess(IN HANDLE hProcess,
 /*
  * @implemented
  */
-VOID
-WINAPI
-FatalAppExitA(UINT uAction,
-              LPCSTR lpMessageText)
-{
-    PUNICODE_STRING MessageTextU;
-    ANSI_STRING MessageText;
-    NTSTATUS Status;
-
-    /* Initialize the string using the static TEB pointer */
-    MessageTextU = &NtCurrentTeb()->StaticUnicodeString;
-    RtlInitAnsiString(&MessageText, (LPSTR)lpMessageText);
-
-    /* Convert to unicode, or just exit normally if this failed */
-    Status = RtlAnsiStringToUnicodeString(MessageTextU, &MessageText, FALSE);
-    if (!NT_SUCCESS(Status)) ExitProcess(0);
-
-    /* Call the Wide function */
-    FatalAppExitW(uAction, MessageTextU->Buffer);
-}
 
 /*
  * @implemented
  */
-VOID
-WINAPI
-FatalAppExitW(IN UINT uAction,
-              IN LPCWSTR lpMessageText)
-{
-    UNICODE_STRING UnicodeString;
-    ULONG Response;
-    NTSTATUS Status;
-
-    /* Setup the string to print out */
-    RtlInitUnicodeString(&UnicodeString, lpMessageText);
-
-    /* Display the hard error no matter what */
-    Status = NtRaiseHardError(STATUS_FATAL_APP_EXIT | HARDERROR_OVERRIDE_ERRORMODE,
-                              1,
-                              1,
-                              (PULONG_PTR)&UnicodeString,
-#if DBG
-    /* On Checked builds, Windows allows the user to cancel the operation */
-                              OptionOkCancel,
-#else
-                              OptionOk,
-#endif
-                              &Response);
-
-    /* Give the user a chance to abort */
-    if ((NT_SUCCESS(Status)) && (Response == ResponseCancel))
-    {
-        return;
-    }
-
-    /* Otherwise kill the process */
-    ExitProcess(0);
-}
 
 /*
  * @implemented
@@ -2932,6 +2880,9 @@ BasepCaptureExtendedAttributes(
     return TRUE;
 }
 
+static BOOL BasepQueryFileIdentity(IN HANDLE Handle, OUT PLONGLONG FileId, OUT PULONG VolumeSerial);
+static VOID BasepSetProcessVirtualization(_In_ HANDLE ProcessHandle, _In_opt_ LPCWSTR lpApplicationName, _In_ USHORT ImageMachine);
+
 static BOOL
 BasepCreateUserProcess(IN HANDLE UserToken,
                         IN HANDLE SaferToken,
@@ -2953,6 +2904,8 @@ BasepCreateUserProcess(IN HANDLE UserToken,
                         IN SIZE_T HandleCount,
                         IN PPROCESS_PRIORITY_CLASS PriorityClass,
                         IN PBASE_CREATE_EXTENDED_ATTRIBUTES Extended,
+                        IN LONGLONG VerifiedImageId,
+                        IN ULONG VerifiedImageSerial,
                         OUT LPPROCESS_INFORMATION ProcessInformation)
 {
     struct
@@ -3230,6 +3183,10 @@ BasepCreateUserProcess(IN HANDLE UserToken,
     RtlZeroMemory(&CreateInfo, sizeof(CreateInfo));
     CreateInfo.Size = sizeof(CreateInfo);
     CreateInfo.State = PsCreateInitialState;
+    /* A verified image id needs the kernel to hand back the file it actually
+       mapped, so request the image handles on the output of the create */
+    if (VerifiedImageId != 0)
+        CreateInfo.InitState.WriteOutputOnExit = TRUE;
     Status = NtCreateUserProcess(&ProcessHandle, &ThreadHandle, PROCESS_ALL_ACCESS, THREAD_ALL_ACCESS, ProcessObjectAttributesPtr, ThreadObjectAttributesPtr, ProcessFlags, THREAD_CREATE_FLAGS_CREATE_SUSPENDED, ProcessParameters, &CreateInfo, AttributeList);
     if (LowBoxToken)
     {
@@ -3241,6 +3198,22 @@ BasepCreateUserProcess(IN HANDLE UserToken,
 
     if (NT_SUCCESS(Status))
     {
+        /* The kernel mapped the image from a fresh by-name open; it must be the file
+           the caller verified, or the suspended process is terminated */
+        if (VerifiedImageId != 0)
+        {
+            LONGLONG MappedId;
+            ULONG MappedSerial;
+            if (!CreateInfo.SuccessState.FileHandle ||
+                !BasepQueryFileIdentity(CreateInfo.SuccessState.FileHandle, &MappedId, &MappedSerial) ||
+                MappedId != VerifiedImageId || MappedSerial != VerifiedImageSerial)
+            {
+                if (CreateInfo.SuccessState.FileHandle) NtClose(CreateInfo.SuccessState.FileHandle);
+                if (CreateInfo.SuccessState.SectionHandle) NtClose(CreateInfo.SuccessState.SectionHandle);
+                Status = STATUS_INVALID_PARAMETER;
+                goto Failure;
+            }
+        }
         if (CreateInfo.SuccessState.FileHandle) NtClose(CreateInfo.SuccessState.FileHandle);
         if (CreateInfo.SuccessState.SectionHandle) NtClose(CreateInfo.SuccessState.SectionHandle);
     }
@@ -3315,6 +3288,12 @@ BasepCreateUserProcess(IN HANDLE UserToken,
         Status = NtAssignProcessToJobObject(Extended->JobList[JobIndex], ProcessHandle);
         if (!NT_SUCCESS(Status)) goto Failure;
     }
+
+    /* Explicit-token creations (CreateProcessAsUser and friends) decide virtualization
+     * here, as the main path does before its resume: an inherited Enabled must not reach
+     * a 64-bit or manifested child, and an eligible 32-bit image is virtualized even
+     * when its creator went through a token. */
+    BasepSetProcessVirtualization(ProcessHandle, ImagePathName, ImageInformation.Machine);
 
     if (!(CreationFlags & CREATE_SUSPENDED)) NtResumeThread(ThreadHandle, &ResumeCount);
     ProcessInformation->hProcess = ProcessHandle;
@@ -3408,6 +3387,64 @@ BasepIsTokenElevated(
     return Elevation.TokenIsElevated != 0;
 }
 
+/* The filtered half of a UAC pair: the only token for which highestAvailable has a higher level to ask for. */
+static
+BOOLEAN
+BasepIsTokenLimited(
+    _In_opt_ HANDLE hUserToken)
+{
+    TOKEN_ELEVATION_TYPE Type;
+    HANDLE TokenHandle = hUserToken;
+    ULONG Length;
+    NTSTATUS Status;
+
+    if (!TokenHandle)
+    {
+        Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &TokenHandle);
+        if (!NT_SUCCESS(Status))
+            return FALSE;
+    }
+
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenElevationType,
+                                     &Type,
+                                     sizeof(Type),
+                                     &Length);
+    if (TokenHandle != hUserToken)
+        NtClose(TokenHandle);
+
+    return NT_SUCCESS(Status) && Type == TokenElevationTypeLimited;
+}
+
+/* A caller the broker already granted: it starts a uiAccess image directly, no new 740 */
+static
+BOOLEAN
+BasepTokenHasUiAccess(
+    _In_opt_ HANDLE hUserToken)
+{
+    DWORD UiAccess;
+    HANDLE TokenHandle = hUserToken;
+    ULONG Length;
+    NTSTATUS Status;
+
+    if (!TokenHandle)
+    {
+        Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &TokenHandle);
+        if (!NT_SUCCESS(Status))
+            return FALSE;
+    }
+
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenUIAccess,
+                                     &UiAccess,
+                                     sizeof(UiAccess),
+                                     &Length);
+    if (TokenHandle != hUserToken)
+        NtClose(TokenHandle);
+
+    return NT_SUCCESS(Status) && UiAccess != 0;
+}
+
 static
 BOOLEAN
 BasepIsInstallerImage(
@@ -3440,12 +3477,50 @@ BasepIsInstallerImage(
            wcsstr(LowerName, L"update") != NULL;
 }
 
+/* EnableLUA as this boot started (smss records it), else the policy; a REG_DWORD 0 is off */
+static
+DWORD
+BasepUacBootValue(void)
+{
+    HKEY Key;
+    DWORD Value, Size = sizeof(Value), Type;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+                      0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        LONG Result = RegQueryValueExW(Key, L"EnableLUABoot", NULL, &Type, (LPBYTE)&Value, &Size);
+
+        RegCloseKey(Key);
+        if (Result == ERROR_SUCCESS && Type == REG_DWORD && Size == sizeof(DWORD))
+            return Value;
+    }
+    Size = sizeof(Value);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+                      0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return 1;
+    if (RegQueryValueExW(Key, L"EnableLUA", NULL, &Type, (LPBYTE)&Value, &Size) != ERROR_SUCCESS ||
+        Type != REG_DWORD || Size != sizeof(DWORD))
+    {
+        Value = 1;
+    }
+    RegCloseKey(Key);
+    return Value;
+}
+
+/* The master switch of User Account Control */
+static
+BOOLEAN
+BasepIsLuaEnabled(void)
+{
+    return BasepUacBootValue() != 0;
+}
+
 static
 BOOLEAN
 BasepIsInstallerDetectionEnabled(void)
 {
     HKEY PolicyKey;
-    DWORD EnableLUA = 0;
+    DWORD EnableLUA = 1;
     DWORD EnableInstaller = 1;
     DWORD Value, Size, Type;
     LONG Result;
@@ -3459,11 +3534,6 @@ BasepIsInstallerDetectionEnabled(void)
         return FALSE;
 
     Size = sizeof(Value);
-    if (RegQueryValueExW(PolicyKey, L"EnableLUA", NULL, &Type, (LPBYTE)&Value, &Size) == ERROR_SUCCESS &&
-        Type == REG_DWORD && Size == sizeof(DWORD))
-        EnableLUA = Value;
-
-    Size = sizeof(Value);
     Result = RegQueryValueExW(PolicyKey, L"EnableInstallerDetection", NULL, &Type,
                               (LPBYTE)&Value, &Size);
     if (Result == ERROR_SUCCESS && Type == REG_DWORD && Size == sizeof(DWORD))
@@ -3472,7 +3542,83 @@ BasepIsInstallerDetectionEnabled(void)
 
     RegCloseKey(PolicyKey);
 
-    return EnableLUA == 1 && EnableInstaller == 1;
+    EnableLUA = BasepUacBootValue();
+    return EnableLUA != 0 && EnableInstaller == 1;
+}
+
+/*
+ * The one manifest run-level parse behind both the elevation and the
+ * virtualization decision, so the two cannot disagree. CreateActCtxW reads the
+ * embedded manifest first and falls back to an external <image>.manifest (the
+ * Win11 precedence, see rtl actctx). No manifest anywhere - or a broken one,
+ * which fails the activation context the same way - leaves *Queried FALSE and
+ * the image counts as unmanifested.
+ */
+static
+VOID
+BasepQueryImageRunLevel(
+    _In_ LPCWSTR ImagePath,
+    _Out_ PACTIVATION_CONTEXT_RUN_LEVEL_INFORMATION RunLevel,
+    _Out_ PBOOL Queried)
+{
+    ACTCTXW ActCtx;
+    HANDLE ActCtxHandle;
+
+    *Queried = FALSE;
+    RtlZeroMemory(RunLevel, sizeof(*RunLevel));
+
+    RtlZeroMemory(&ActCtx, sizeof(ActCtx));
+    ActCtx.cbSize = sizeof(ActCtx);
+    ActCtx.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    ActCtx.lpSource = ImagePath;
+    ActCtx.lpResourceName = MAKEINTRESOURCEW(1);
+    ActCtxHandle = CreateActCtxW(&ActCtx);
+    if (ActCtxHandle == INVALID_HANDLE_VALUE)
+        return;
+
+    *Queried = QueryActCtxW(0, ActCtxHandle, NULL, RunlevelInformationInActivationContext,
+                            RunLevel, sizeof(*RunLevel), NULL) != 0;
+    ReleaseActCtx(ActCtxHandle);
+}
+
+/*
+ * UAC virtualization: an eligible logon (TokenVirtualizationAllowed) has it switched on
+ * for a 32-bit x86 image that names no requestedExecutionLevel, and off for any other
+ * image, so a virtualized parent does not pass the switch to a 64-bit or manifested child.
+ */
+static
+VOID
+BasepSetProcessVirtualization(
+    _In_ HANDLE ProcessHandle,
+    _In_opt_ LPCWSTR lpApplicationName,
+    _In_ USHORT ImageMachine)
+{
+    ACTIVATION_CONTEXT_RUN_LEVEL_INFORMATION RunLevel;
+    ULONG Enabled;
+    BOOL Queried;
+    DWORD LastError = GetLastError();
+    NTSTATUS Status;
+
+    /* Eligibility: image and boot policy here, the Allowed gate in the kernel.
+     * The switch is set through the process handle: the creator may have no access
+     * to the child's token at all - a standard user's token DACL admits only its
+     * own logon - while the creator always holds a full-access process handle. */
+    Enabled = (ImageMachine == IMAGE_FILE_MACHINE_I386 && lpApplicationName != NULL &&
+               BasepIsLuaEnabled());
+    if (Enabled)
+    {
+        BasepQueryImageRunLevel(lpApplicationName, &RunLevel, &Queried);
+        if (Queried && RunLevel.RunLevel != ACTCTX_RUN_LEVEL_UNSPECIFIED)
+            Enabled = FALSE;
+    }
+    Status = NtSetInformationProcess(ProcessHandle, ProcessTokenVirtualizationEnabled,
+                                     &Enabled, sizeof(Enabled));
+    /* ACCESS_DENIED is the expected answer for a token the LSA did not allow
+     * (an elevated or SYSTEM creator's child), not a failure worth logging */
+    if (!NT_SUCCESS(Status) && Status != STATUS_ACCESS_DENIED && Enabled)
+        DPRINT1("Switching UAC virtualization on failed (Status 0x%08lx)\n", Status);
+
+    SetLastError(LastError);
 }
 
 static
@@ -3485,48 +3631,59 @@ BasepImageRequiresElevation(
     _In_ USHORT ImageMachine)
 {
     ACTIVATION_CONTEXT_RUN_LEVEL_INFORMATION RunLevel;
-    ACTCTXW ActCtx;
-    HANDLE ActCtxHandle;
     DWORD LastError;
-    BOOL Queried;
+    BOOL Queried, UiAccess = FALSE;
 
     if (!lpApplicationName || BasepIsTokenElevated(hUserToken))
         return FALSE;
 
+    /* With the policy off Windows ignores the manifest levels: the program starts with the
+       caller's token and nothing asks for elevation. A filtered token says the boot ran with
+       the policy on, and a change of the policy counts only at the next boot, so such a
+       caller keeps asking, as the elevation verbs do. */
+    if (!BasepIsLuaEnabled() && !BasepIsTokenLimited(hUserToken))
+        return FALSE;
+
     LastError = GetLastError();
 
-    RtlZeroMemory(&ActCtx, sizeof(ActCtx));
-    ActCtx.cbSize = sizeof(ActCtx);
-    ActCtx.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
-    ActCtx.lpSource = lpApplicationName;
-    ActCtx.lpResourceName = MAKEINTRESOURCEW(1);
-    ActCtxHandle = CreateActCtxW(&ActCtx);
-    if (ActCtxHandle != INVALID_HANDLE_VALUE)
+    BasepQueryImageRunLevel(lpApplicationName, &RunLevel, &Queried);
+
+    if (Queried && RunLevel.RunLevel == ACTCTX_RUN_LEVEL_AS_INVOKER)
     {
-        RtlZeroMemory(&RunLevel, sizeof(RunLevel));
-        Queried = QueryActCtxW(0,
-                               ActCtxHandle,
-                               NULL,
-                               RunlevelInformationInActivationContext,
-                               &RunLevel,
-                               sizeof(RunLevel),
-                               NULL);
-        ReleaseActCtx(ActCtxHandle);
-
-        if (Queried && RunLevel.RunLevel == ACTCTX_RUN_LEVEL_REQUIRE_ADMIN)
-        {
-            SetLastError(LastError);
-            return !BasepEnvironmentHasRunAsInvoker(lpEnvironment, dwCreationFlags);
-        }
-
-        if (Queried && RunLevel.RunLevel != ACTCTX_RUN_LEVEL_UNSPECIFIED)
-        {
-            SetLastError(LastError);
-            return FALSE;
-        }
-
-        /* A manifest without requestedExecutionLevel counts as unmanifested. */
+        /* The uiAccess attribute rides the run-level information, not the
+           applicationSettings entities QueryActCtxSettingsW reads */
+        UiAccess = (RunLevel.UiAccess != 0);
     }
+
+    /* requireAdministrator always asks; highestAvailable only when the caller is the
+       filtered half of a pair, since a standard user or a full token has nothing higher. */
+    if (Queried &&
+        (RunLevel.RunLevel == ACTCTX_RUN_LEVEL_REQUIRE_ADMIN ||
+         (RunLevel.RunLevel == ACTCTX_RUN_LEVEL_HIGHEST_AVAILABLE && BasepIsTokenLimited(hUserToken))))
+    {
+        SetLastError(LastError);
+        return !BasepEnvironmentHasRunAsInvoker(lpEnvironment, dwCreationFlags);
+    }
+
+    /* A uiAccess image is started by the AppInfo broker, which validates it and launches
+       it without a prompt, withholding only the grant when validation fails (Win11 measured).
+       Route every caller that is not already elevated - a split admin's limited token and a
+       standard user alike - so the broker can grant; an elevated or full admin token starts
+       the image itself. A caller the broker already granted starts it directly, or the
+       broker's own launch would loop back here. */
+    if (UiAccess && !BasepIsTokenElevated(hUserToken) && !BasepTokenHasUiAccess(hUserToken))
+    {
+        SetLastError(LastError);
+        return !BasepEnvironmentHasRunAsInvoker(lpEnvironment, dwCreationFlags);
+    }
+
+    if (Queried && RunLevel.RunLevel != ACTCTX_RUN_LEVEL_UNSPECIFIED)
+    {
+        SetLastError(LastError);
+        return FALSE;
+    }
+
+    /* A manifest without requestedExecutionLevel counts as unmanifested. */
 
     SetLastError(LastError);
 
@@ -3540,22 +3697,167 @@ BasepImageRequiresElevation(
 }
 
 /*
+ * Query the volume-relative identity (file id + volume serial) of a handle so
+ * two handles can be compared without trusting their path spelling.
+ */
+static
+BOOL
+BasepQueryFileIdentity(IN HANDLE Handle,
+                       OUT PLONGLONG FileId,
+                       OUT PULONG VolumeSerial)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_INTERNAL_INFORMATION InternalInfo;
+    struct
+    {
+        FILE_FS_VOLUME_INFORMATION Info;
+        WCHAR Label[64];
+    } VolumeInfo;
+
+    Status = NtQueryInformationFile(Handle,
+                                    &IoStatusBlock,
+                                    &InternalInfo,
+                                    sizeof(InternalInfo),
+                                    FileInternalInformation);
+    if (!NT_SUCCESS(Status)) return FALSE;
+
+    Status = NtQueryVolumeInformationFile(Handle,
+                                          &IoStatusBlock,
+                                          &VolumeInfo,
+                                          sizeof(VolumeInfo),
+                                          FileFsVolumeInformation);
+    /* A long label overflows the fixed buffer but the serial is already set */
+    if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_OVERFLOW) return FALSE;
+
+    /* A file system without per-file ids returns 0; refuse rather than let two
+       different files on it compare equal */
+    if (InternalInfo.IndexNumber.QuadPart == 0)
+        return FALSE;
+    *FileId = InternalInfo.IndexNumber.QuadPart;
+    *VolumeSerial = VolumeInfo.Info.VolumeSerialNumber;
+    return TRUE;
+}
+
+/*
+ * Validate a caller-supplied image handle and duplicate it for section creation,
+ * so elevation/Safer/AppCompat all run on the verified file, not a re-open.
+ */
+static
+BOOL
+BasepImageHandleToFileHandle(IN HANDLE ImageHandle,
+                             IN POBJECT_ATTRIBUTES NameAttributes,
+                             IN BOOLEAN HaveApplicationName,
+                             OUT PHANDLE FileHandle)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatusBlock;
+    OBJECT_BASIC_INFORMATION BasicInfo;
+    FILE_FS_DEVICE_INFORMATION DeviceInfo;
+    HANDLE NameHandle, DupHandle;
+    LONGLONG HandleId, NameId;
+    ULONG HandleSerial, NameSerial;
+
+    *FileHandle = NULL;
+
+    /* It must be a real file on mass storage, not a pipe, socket or console */
+    Status = NtQueryVolumeInformationFile(ImageHandle,
+                                          &IoStatusBlock,
+                                          &DeviceInfo,
+                                          sizeof(DeviceInfo),
+                                          FileFsDeviceInformation);
+    if (!NT_SUCCESS(Status) ||
+        (DeviceInfo.DeviceType != FILE_DEVICE_DISK &&
+         DeviceInfo.DeviceType != FILE_DEVICE_CD_ROM &&
+         DeviceInfo.DeviceType != FILE_DEVICE_DISK_FILE_SYSTEM &&
+         DeviceInfo.DeviceType != FILE_DEVICE_CD_ROM_FILE_SYSTEM &&
+         DeviceInfo.DeviceType != FILE_DEVICE_NETWORK_FILE_SYSTEM))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    /* The handle must already carry execute access; we never widen it */
+    Status = NtQueryObject(ImageHandle,
+                           ObjectBasicInformation,
+                           &BasicInfo,
+                           sizeof(BasicInfo),
+                           NULL);
+    if (!NT_SUCCESS(Status) || !(BasicInfo.GrantedAccess & FILE_EXECUTE))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    /* If a name was given it must denote the very file the handle is open on */
+    if (HaveApplicationName)
+    {
+        Status = NtOpenFile(&NameHandle,
+                            SYNCHRONIZE | FILE_READ_ATTRIBUTES,
+                            NameAttributes,
+                            &IoStatusBlock,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+
+        if (!BasepQueryFileIdentity(ImageHandle, &HandleId, &HandleSerial) ||
+            !BasepQueryFileIdentity(NameHandle, &NameId, &NameSerial))
+        {
+            NtClose(NameHandle);
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        NtClose(NameHandle);
+
+        if (HandleId != NameId || HandleSerial != NameSerial)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+
+    /* Duplicate with the handle's own rights; the section comes from this copy,
+       so the launched image is exactly the file the caller verified */
+    Status = NtDuplicateObject(NtCurrentProcess(),
+                               ImageHandle,
+                               NtCurrentProcess(),
+                               &DupHandle,
+                               0,
+                               0,
+                               DUPLICATE_SAME_ACCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    *FileHandle = DupHandle;
+    return TRUE;
+}
+
+/*
  * @implemented
  */
+static
 BOOL
 WINAPI
-CreateProcessInternalW(IN HANDLE hUserToken,
-                       IN LPCWSTR lpApplicationName,
-                       IN LPWSTR lpCommandLine,
-                       IN LPSECURITY_ATTRIBUTES lpProcessAttributes,
-                       IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
-                       IN BOOL bInheritHandles,
-                       IN DWORD dwCreationFlags,
-                       IN LPVOID lpEnvironment,
-                       IN LPCWSTR lpCurrentDirectory,
-                       IN LPSTARTUPINFOW lpStartupInfo,
-                       IN LPPROCESS_INFORMATION lpProcessInformation,
-                       OUT PHANDLE hNewToken)
+BasepCreateProcessInternalW(IN HANDLE hUserToken,
+                            IN LPCWSTR lpApplicationName,
+                            IN LPWSTR lpCommandLine,
+                            IN LPSECURITY_ATTRIBUTES lpProcessAttributes,
+                            IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                            IN BOOL bInheritHandles,
+                            IN DWORD dwCreationFlags,
+                            IN LPVOID lpEnvironment,
+                            IN LPCWSTR lpCurrentDirectory,
+                            IN LPSTARTUPINFOW lpStartupInfo,
+                            IN LPPROCESS_INFORMATION lpProcessInformation,
+                            OUT PHANDLE hNewToken,
+                            IN HANDLE hImageHandle)
 {
     //
     // Core variables used for creating the initial process and thread
@@ -3572,7 +3874,9 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     ULONG ParameterFlags, PrivilegeValue, HardErrorMode, ErrorResponse;
     ULONG_PTR ErrorParameters[2];
     BOOLEAN InJob, SaferNeeded, UseLargePages, HavePrivilege;
-    BOOLEAN QuerySection, SkipSaferAndAppCompat;
+    BOOLEAN QuerySection, SkipSaferAndAppCompat, ImageHandleUsed;
+    LONGLONG VerifiedImageId;
+    ULONG VerifiedImageSerial;
     CONTEXT Context;
     BASE_API_MESSAGE CsrMsg[2];
     PBASE_CREATE_PROCESS CreateProcessMsg;
@@ -3660,6 +3964,9 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     QuerySection = FALSE;
     InJob = FALSE;
     SkipSaferAndAppCompat = FALSE;
+    ImageHandleUsed = FALSE;
+    VerifiedImageId = 0;
+    VerifiedImageSerial = 0;
     ParameterFlags = 0;
     Flags = 0;
     DebugHandle = NULL;
@@ -4202,26 +4509,61 @@ StartScan:
                                OBJ_CASE_INSENSITIVE,
                                SxsWin32RelativePath.ContainingDirectory,
                                NULL);
-    Status = NtOpenFile(&FileHandle,
-                        SYNCHRONIZE |
-                        FILE_READ_ATTRIBUTES |
-                        FILE_READ_DATA |
-                        FILE_EXECUTE,
-                        &LocalObjectAttributes,
-                        &IoStatusBlock,
-                        FILE_SHARE_READ | FILE_SHARE_DELETE,
-                        FILE_SYNCHRONOUS_IO_NONALERT |
-                        FILE_NON_DIRECTORY_FILE);
-    if (!NT_SUCCESS(Status))
+    if (hImageHandle && !ImageHandleUsed)
     {
-        /* Try to open the app just for execute purposes instead */
+        /* First pass only: the caller handed us the already-opened image. Any later
+           retry (cmd, an IFEO debugger, VDM or Safer) re-opens the replacement by
+           name, so the handle is honoured once and never for a redirected image. */
+        if (!BasepImageHandleToFileHandle(hImageHandle,
+                                          &LocalObjectAttributes,
+                                          lpApplicationName != NULL,
+                                          &FileHandle))
+        {
+            RtlReleaseRelativeName(&SxsWin32RelativePath);
+            Result = FALSE;
+            goto Quickie;
+        }
+        ImageHandleUsed = TRUE;
+        /* Remember what the handle points to, to check the token path below; if its
+           identity cannot be read, refuse rather than skip that check */
+        if (!BasepQueryFileIdentity(FileHandle, &VerifiedImageId, &VerifiedImageSerial))
+        {
+            NtClose(FileHandle);
+            FileHandle = NULL;
+            RtlReleaseRelativeName(&SxsWin32RelativePath);
+            SetLastError(ERROR_INVALID_HANDLE);
+            Result = FALSE;
+            goto Quickie;
+        }
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        /* A by-name open is a redirect, not the handle's file, so the token-path
+           identity check below must not compare against the original id */
+        VerifiedImageId = 0;
+        VerifiedImageSerial = 0;
         Status = NtOpenFile(&FileHandle,
-                            SYNCHRONIZE | FILE_EXECUTE,
+                            SYNCHRONIZE |
+                            FILE_READ_ATTRIBUTES |
+                            FILE_READ_DATA |
+                            FILE_EXECUTE,
                             &LocalObjectAttributes,
                             &IoStatusBlock,
                             FILE_SHARE_READ | FILE_SHARE_DELETE,
                             FILE_SYNCHRONOUS_IO_NONALERT |
                             FILE_NON_DIRECTORY_FILE);
+        if (!NT_SUCCESS(Status))
+        {
+            /* Try to open the app just for execute purposes instead */
+            Status = NtOpenFile(&FileHandle,
+                                SYNCHRONIZE | FILE_EXECUTE,
+                                &LocalObjectAttributes,
+                                &IoStatusBlock,
+                                FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                FILE_SYNCHRONOUS_IO_NONALERT |
+                                FILE_NON_DIRECTORY_FILE);
+        }
     }
 
     /* Failure path, display which file failed to open */
@@ -4480,6 +4822,8 @@ StartScan:
     }
 
     if (NT_SUCCESS(Status) &&
+        /* reads the manifest by name; the handle's deny-write/delete share and the
+           identity check keep that name equal to the handle (section-read is a follow-up) */
         BasepImageRequiresElevation(hUserToken, lpApplicationName, lpEnvironment, dwCreationFlags, ImageMachine))
     {
         DPRINT1("Image %S requires elevation\n", lpApplicationName);
@@ -5171,7 +5515,7 @@ StartScan:
         || TokenHandle
        )
     {
-        Result = BasepCreateUserProcess(hUserToken, TokenHandle, JobHandle, &PathName, lpApplicationName, lpCommandLine, lpEnvironment, lpCurrentDirectory, &StartupInfo, dwCreationFlags | NoWindow, bInheritHandles, lpProcessAttributes, lpThreadAttributes, ParameterFlags, Flags, ParentProcess, InheritHandleList, InheritHandleCount, &PriorityClass, &ExtendedAttributes, lpProcessInformation);
+        Result = BasepCreateUserProcess(hUserToken, TokenHandle, JobHandle, &PathName, lpApplicationName, lpCommandLine, lpEnvironment, lpCurrentDirectory, &StartupInfo, dwCreationFlags | NoWindow, bInheritHandles, lpProcessAttributes, lpThreadAttributes, ParameterFlags, Flags, ParentProcess, InheritHandleList, InheritHandleCount, &PriorityClass, &ExtendedAttributes, VerifiedImageId, VerifiedImageSerial, lpProcessInformation);
         goto Quickie;
     }
 
@@ -5598,7 +5942,7 @@ StartScan:
 
     /* Create the Kernel Thread Object */
     Status = NtCreateThread(&ThreadHandle,
-                            THREAD_ALL_ACCESS,
+                            THREAD_ALL_ACCESS_NT6,
                             ObjectAttributes,
                             ProcessHandle,
                             &ClientId,
@@ -5794,6 +6138,8 @@ StartScan:
         Result = FALSE;
         goto Quickie;
     }
+
+    BasepSetProcessVirtualization(ProcessHandle, lpApplicationName, ImageInformation.Machine);
 
     /* Finally, resume the thread to actually get the process started */
     if (!(dwCreationFlags & CREATE_SUSPENDED))
@@ -6002,6 +6348,77 @@ Quickie:
 
     /* Finally, return the API's result */
     return Result;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+CreateProcessInternalW(IN HANDLE hUserToken,
+                       IN LPCWSTR lpApplicationName,
+                       IN LPWSTR lpCommandLine,
+                       IN LPSECURITY_ATTRIBUTES lpProcessAttributes,
+                       IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                       IN BOOL bInheritHandles,
+                       IN DWORD dwCreationFlags,
+                       IN LPVOID lpEnvironment,
+                       IN LPCWSTR lpCurrentDirectory,
+                       IN LPSTARTUPINFOW lpStartupInfo,
+                       IN LPPROCESS_INFORMATION lpProcessInformation,
+                       OUT PHANDLE hNewToken)
+{
+    return BasepCreateProcessInternalW(hUserToken,
+                                       lpApplicationName,
+                                       lpCommandLine,
+                                       lpProcessAttributes,
+                                       lpThreadAttributes,
+                                       bInheritHandles,
+                                       dwCreationFlags,
+                                       lpEnvironment,
+                                       lpCurrentDirectory,
+                                       lpStartupInfo,
+                                       lpProcessInformation,
+                                       hNewToken,
+                                       NULL);
+}
+
+/*
+ * @implemented
+ *
+ * Private: create a process from an already-opened, caller-verified image
+ * handle (the elevation broker opens and checks the file, then launches it
+ * through this entry so Safer/AppCompat/manifest run on that same file).
+ * Parameters mirror CreateProcessAsUserW, with the image handle first.
+ */
+BOOL
+WINAPI
+BaseCreateProcessFromImageHandleW(IN HANDLE hImage,
+                                  IN HANDLE hToken,
+                                  IN LPCWSTR lpApplicationName,
+                                  IN LPWSTR lpCommandLine,
+                                  IN LPSECURITY_ATTRIBUTES lpProcessAttributes,
+                                  IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                                  IN BOOL bInheritHandles,
+                                  IN DWORD dwCreationFlags,
+                                  IN LPVOID lpEnvironment,
+                                  IN LPCWSTR lpCurrentDirectory,
+                                  IN LPSTARTUPINFOW lpStartupInfo,
+                                  IN LPPROCESS_INFORMATION lpProcessInformation)
+{
+    return BasepCreateProcessInternalW(hToken,
+                                       lpApplicationName,
+                                       lpCommandLine,
+                                       lpProcessAttributes,
+                                       lpThreadAttributes,
+                                       bInheritHandles,
+                                       dwCreationFlags,
+                                       lpEnvironment,
+                                       lpCurrentDirectory,
+                                       lpStartupInfo,
+                                       lpProcessInformation,
+                                       NULL,
+                                       hImage);
 }
 
 /*

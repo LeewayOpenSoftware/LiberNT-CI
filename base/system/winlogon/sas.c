@@ -20,7 +20,6 @@
 #include <userenv.h>
 #include <ndk/setypes.h>
 #include <ndk/sefuncs.h>
-#include <reactos/desktopready.h>
 
 /* GLOBALS ******************************************************************/
 
@@ -57,15 +56,29 @@ typedef struct tagLOGON_SOUND_DATA
 
 /* FUNCTIONS ****************************************************************/
 
+/* Host mode has no GINA; these are the WLX duties winlogon takes over. */
+static VOID
+WlDisplaySasNotice(IN PWLSESSION Session)
+{
+    WlHostDisplaySasNotice(Session);
+}
+
+
+/* A secure screen saver locks whatever DisableLockWorkstation says, as on Windows. */
+static BOOL g_SecureSaverLock;
+
+static BOOL
+WlIsLockOk(IN PWLSESSION Session)
+{
+    return WlHostIsLockOk(Session);
+}
+
 static BOOL
 StartTaskManager(
     IN OUT PWLSESSION Session)
 {
     LPVOID lpEnvironment;
     BOOL ret;
-
-    if (!Session->Gina.Functions.WlxStartApplication)
-        return FALSE;
 
     if (!CreateEnvironmentBlock(
         &lpEnvironment,
@@ -75,11 +88,7 @@ StartTaskManager(
         return FALSE;
     }
 
-    ret = Session->Gina.Functions.WlxStartApplication(
-        Session->Gina.Context,
-        L"Default",
-        lpEnvironment,
-        L"taskmgr.exe");
+    ret = WlHostStartApplication(Session, L"Default", lpEnvironment, L"taskmgr.exe");
 
     DestroyEnvironmentBlock(lpEnvironment);
     return ret;
@@ -152,68 +161,11 @@ StartSystemShell(VOID)
     return ret;
 }
 
-static HANDLE
-CreateUserDesktopReadyEvent(
-    _In_ PWLSESSION Session)
-{
-    HANDLE ReadyEvent;
-    BOOL Impersonated = FALSE;
-
-    if (Session->UserToken)
-    {
-        Impersonated = ImpersonateLoggedOnUser(Session->UserToken);
-        if (!Impersonated)
-            ERR("WL: Could not impersonate the user for the desktop ready event (error %lu)\n", GetLastError());
-    }
-
-    ReadyEvent = CreateEventW(NULL, TRUE, FALSE, REACTOS_USER_DESKTOP_READY_EVENT);
-    if (Impersonated && !RevertToSelf())
-        ERR("WL: RevertToSelf failed (error %lu)\n", GetLastError());
-    if (!ReadyEvent)
-    {
-        ERR("WL: Could not create the desktop ready event (error %lu)\n", GetLastError());
-        return NULL;
-    }
-
-    ResetEvent(ReadyEvent);
-    return ReadyEvent;
-}
-
-static VOID
-WaitForUserDesktopReady(
-    _In_ HANDLE ReadyEvent)
-{
-    DWORD Start = GetTickCount();
-    DWORD Elapsed;
-    DWORD Result;
-    MSG Msg;
-
-    for (;;)
-    {
-        PeekMessageW(&Msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-        Elapsed = GetTickCount() - Start;
-        Result = MsgWaitForMultipleObjects(1,
-                                           &ReadyEvent,
-                                           FALSE,
-                                           Elapsed < REACTOS_USER_DESKTOP_READY_TIMEOUT_MS ?
-                                               REACTOS_USER_DESKTOP_READY_TIMEOUT_MS - Elapsed : 0,
-                                           QS_SENDMESSAGE);
-        if (Result != WAIT_OBJECT_0 + 1)
-            break;
-    }
-
-    if (Result == WAIT_TIMEOUT)
-        WARN("WL: The user desktop was not ready after %lu ms\n", (DWORD)REACTOS_USER_DESKTOP_READY_TIMEOUT_MS);
-    else if (Result != WAIT_OBJECT_0)
-        ERR("WL: Waiting for the user desktop failed (result %lu, error %lu)\n", Result, GetLastError());
-}
-
 static BOOL
 StartUserShell(
     IN OUT PWLSESSION Session)
 {
     LPVOID lpEnvironment = NULL;
-    HANDLE ReadyEvent;
     BOOLEAN Old;
     BOOL ret;
 
@@ -236,16 +188,9 @@ StartUserShell(
     /* FIXME: reverting to lower privileges after creating user shell? */
     RtlAdjustPrivilege(SE_ASSIGNPRIMARYTOKEN_PRIVILEGE, TRUE, FALSE, &Old);
 
-    ReadyEvent = CreateUserDesktopReadyEvent(Session);
-    ret = Session->Gina.Functions.WlxActivateUserShell(
-                Session->Gina.Context,
-                L"Default",
-                NULL, /* FIXME */
-                lpEnvironment);
-    if (ret && ReadyEvent)
-        WaitForUserDesktopReady(ReadyEvent);
-    if (ReadyEvent)
-        CloseHandle(ReadyEvent);
+    /* The switch waits for ShellDesktopSwitchEvent (§6.3.1). */
+    WlHostCreateDesktopSwitchEvent(Session);
+    ret = WlHostActivateUserShell(Session, lpEnvironment);
 
     DestroyEnvironmentBlock(lpEnvironment);
     return ret;
@@ -1007,6 +952,7 @@ HandleLogon(
     /* Start the user shell */
     CallNotificationDlls(Session, StartShellHandler);
     LogonStage("shell-start");
+    WlHostThemeWait();          /* msgina waited for the theme service here (§10.3, D-e) */
     if (!StartUserShell(Session))
     {
         //WCHAR StatusMsg[256];
@@ -1042,7 +988,7 @@ cleanup:
     if (!ret)
     {
         LogonStage("logon-failed");
-        RemoveStatusMessage(Session);
+        WlHostLogonFailed(STATUS_UNSUCCESSFUL);
         RtlFreeHeap(RtlGetProcessHeap(), 0, Session->UserName);
         RtlFreeHeap(RtlGetProcessHeap(), 0, Session->Domain);
         Session->UserName = Session->Domain = NULL;
@@ -1067,8 +1013,15 @@ cleanup:
     }
     else // if (ret)
     {
-        SwitchDesktop(Session->ApplicationDesktop);
-        RemoveStatusMessage(Session);
+        /* Host mode: wait for the painted desktop, then the host fades across the switch (§6.3.1). */
+        PWL_COVER Cover;
+
+        WlHostWaitDesktopSwitch(Session);
+        /* The last host frame covers the painted desktop, then fades out over it. */
+        Cover = WlSwitchDesktopCovered(Session->WinlogonDesktop, Session->ApplicationDesktop);
+        WlHostBeforeDesktopSwitch();
+        WlCoverRelease(Cover);
+        WlHostAfterDesktopSwitch();
         Session->LogonState = STATE_LOGGED_ON;
         LogonStage("logged-on");
     }
@@ -1368,10 +1321,27 @@ HandleLogoff(
 
     LogonStage("logoff-start");
 
+    /* "Signing out" stands on the host before any user process is closed (plan, commit 7).
+     * From the user's desktop that desktop fades into it; from the Ctrl+Alt+Del list or a
+     * locked station the screen already shows the Winlogon desktop, so it is a plain cut,
+     * as on Windows 11 (no cover of a desktop that is not on screen). */
+    DisplayStatusMessage(Session, Session->WinlogonDesktop, IDS_LOGGINGOFF);
+    WlHostWaitStatusShown();
+    if (Session->LogonState == STATE_LOGGED_ON)
+    {
+        WlCoverRelease(WlSwitchDesktopCovered(Session->ApplicationDesktop, Session->WinlogonDesktop));
+    }
+    else
+    {
+        SwitchDesktop(Session->WinlogonDesktop);
+        LogonStage("desktop-switch-plain-secure");
+    }
+
     Status = CreateLogoffSecurityAttributes(&psa);
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to create Logoff security descriptor. Status 0x%08lx\n", Status);
+        WlHostLogoffAborted(Session);
         return Status;
     }
 
@@ -1385,14 +1355,11 @@ HandleLogoff(
     {
         ERR("Failed to start the Logoff thread, Status 0x%08lx\n", Status);
         DestroyLogoffSecurityAttributes(psa);
+        WlHostLogoffAborted(Session);
         return Status;
     }
 
-    /* Invoke Logoff notifications on the application desktop */
-    SwitchDesktop(Session->ApplicationDesktop);
-    DisplayStatusMessage(Session, Session->ApplicationDesktop, IDS_LOGGINGOFF);
     CallNotificationDlls(Session, LogoffHandler);
-    RemoveStatusMessage(Session);
 
     /* The remaining Logoff steps run on the Winlogon desktop */
     SwitchDesktop(Session->WinlogonDesktop);
@@ -1546,7 +1513,6 @@ HandleShutdown(
     {
         /* The interactive user has already agreed to log off. */
         CallNotificationDlls(Session, ShutdownHandler);
-        Session->Gina.Functions.WlxShutdown(Session->Gina.Context, wlxAction);
     }
 
     /* Setup and LiveCD shells also need a chance to save work or cancel. */
@@ -1561,7 +1527,6 @@ HandleShutdown(
     {
         /* A setup shell has no separate user-logoff phase. */
         CallNotificationDlls(Session, ShutdownHandler);
-        Session->Gina.Functions.WlxShutdown(Session->Gina.Context, wlxAction);
     }
 
     /* Show again the shutdown message */
@@ -1575,6 +1540,7 @@ HandleShutdown(
 
     /* Now we can shut down NT */
     TRACE("Shutting down NT...\n");
+    LogonStage("shutdown-final");   /* the recorder's harness mark: EMPTY after this is the kernel's (6.4) */
     RtlAdjustPrivilege(SE_SHUTDOWN_PRIVILEGE, TRUE, FALSE, &Old);
     if (wlxAction == WLX_SAS_ACTION_SHUTDOWN_REBOOT)
     {
@@ -1631,6 +1597,11 @@ DoGenericAction(
     IN OUT PWLSESSION Session,
     IN DWORD wlxAction)
 {
+    /* An action that leaves the user's desktop first ends a secure-desktop prompt
+     * and waits for its thread, so that the thread's return cannot undo the action */
+    if (wlxAction != WLX_SAS_ACTION_NONE && wlxAction != WLX_SAS_ACTION_LOGON)
+        SecDeskEndPromptAndWait(Session);
+
     switch (wlxAction)
     {
         case WLX_SAS_ACTION_LOGON: /* 0x01 */
@@ -1639,7 +1610,7 @@ DoGenericAction(
                 if (!HandleLogon(Session))
                 {
                     Session->LogonState = STATE_LOGGED_OFF;
-                    Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+                    WlDisplaySasNotice(Session);
                 }
             }
             break;
@@ -1647,7 +1618,7 @@ DoGenericAction(
             if (Session->LogonState == STATE_LOGGED_OFF_SAS)
             {
                 Session->LogonState = STATE_LOGGED_OFF;
-                Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+                WlDisplaySasNotice(Session);
             }
             else if (Session->LogonState == STATE_LOGGED_ON_SAS)
             {
@@ -1656,23 +1627,19 @@ DoGenericAction(
             else if (Session->LogonState == STATE_LOCKED_SAS)
             {
                 Session->LogonState = STATE_LOCKED;
-                Session->Gina.Functions.WlxDisplayLockedNotice(Session->Gina.Context);
             }
             break;
         case WLX_SAS_ACTION_LOCK_WKSTA: /* 0x03 */
             if ((Session->LogonState == STATE_LOGGED_ON) ||
                 (Session->LogonState == STATE_LOGGED_ON_SAS))
             {
-                if (Session->Gina.Functions.WlxIsLockOk(Session->Gina.Context))
+                if (g_SecureSaverLock || WlIsLockOk(Session))
                 {
                     Session->LogonState = STATE_LOCKED;
                     SwitchDesktop(Session->WinlogonDesktop);
+                    WlHostLock(Session);    /* the lock is already in force; this only bounds when the page appears (P2) */
                     ReplyMessage(TRUE);
-                    /* We may be on the Logged-On SAS dialog, in which case
-                     * we need to close it if the lock action came via Win-L */
-                    CloseAllDialogWindows();
                     CallNotificationDlls(Session, LockHandler);
-                    Session->Gina.Functions.WlxDisplayLockedNotice(Session->Gina.Context);
                 }
             }
             break;
@@ -1691,34 +1658,28 @@ DoGenericAction(
                        (Session->LogonState == STATE_LOCKED) ||
                        (Session->LogonState == STATE_LOCKED_SAS));
 
-                if (!Session->Gina.Functions.WlxIsLogoffOk(Session->Gina.Context))
-                    break;
                 if (!NT_SUCCESS(HandleLogoff(Session, wlxAction)))
                 {
-                    RemoveStatusMessage(Session);
                     break;
                 }
-                Session->Gina.Functions.WlxLogoff(Session->Gina.Context);
             }
             if (WLX_SHUTTINGDOWN(wlxAction))
             {
                 if (!NT_SUCCESS(HandleShutdown(Session, wlxAction)))
                 {
-                    RemoveStatusMessage(Session);
                     if (Session->LogonState == STATE_INIT)
                         SwitchDesktop(Session->ApplicationDesktop);
                     else
                     {
                         Session->LogonState = STATE_LOGGED_OFF;
-                        Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+                        WlDisplaySasNotice(Session);
                     }
                 }
             }
             else
             {
-                RemoveStatusMessage(Session);
                 Session->LogonState = STATE_LOGGED_OFF;
-                Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+                WlDisplaySasNotice(Session);
             }
             break;
         case WLX_SAS_ACTION_TASKLIST: /* 0x07 */
@@ -1734,6 +1695,16 @@ DoGenericAction(
         case WLX_SAS_ACTION_SHUTDOWN_SLEEP: /* 0x0c */
         case WLX_SAS_ACTION_SHUTDOWN_SLEEP2: /* 0x0d */
         case WLX_SAS_ACTION_SHUTDOWN_HIBERNATE: /* 0x0e */
+            /* Waking asks for the password, as on Windows: a signed-in session is locked before it sleeps. */
+            if ((Session->LogonState == STATE_LOGGED_ON) ||
+                (Session->LogonState == STATE_LOGGED_ON_SAS))
+            {
+                BOOL OldSecureSaverLock = g_SecureSaverLock;
+
+                g_SecureSaverLock = TRUE;   /* the wake password is not DisableLockWorkstation's to waive */
+                DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
+                g_SecureSaverLock = OldSecureSaverLock;
+            }
             HandleSuspend(wlxAction);
             DoGenericAction(Session, WLX_SAS_ACTION_NONE);
             break;
@@ -1741,25 +1712,41 @@ DoGenericAction(
             if ((Session->LogonState == STATE_LOCKED) ||
                 (Session->LogonState == STATE_LOCKED_SAS))
             {
+                PWL_COVER Cover = NULL;
+
                 CallNotificationDlls(Session, UnlockHandler);
-                SwitchDesktop(Session->ApplicationDesktop);
-                RemoveStatusMessage(Session);
+                if (WlHostShowUnlockWelcome(Session))
+                {
+                    Cover = WlSwitchDesktopCovered(Session->WinlogonDesktop, Session->ApplicationDesktop);
+                }
+                else
+                {
+                    /* A cut is acceptable; the credential page on the user's desktop is not. */
+                    SwitchDesktop(Session->ApplicationDesktop);
+                    LogonStage("desktop-switch-plain-unshown");
+                }
+
+                WlHostBeforeDesktopSwitch();
+                WlCoverRelease(Cover);
+                WlHostAfterDesktopSwitch();
                 Session->LogonState = STATE_LOGGED_ON;
             }
             break;
         default:
             WARN("Unknown SAS action 0x%lx\n", wlxAction);
     }
+
+    if (wlxAction != WLX_SAS_ACTION_NONE && wlxAction != WLX_SAS_ACTION_LOGON)
+        SecDeskReleaseHold(Session);
 }
 
 static
 VOID
-DispatchSAS(
+DispatchSASWorker(
     IN OUT PWLSESSION Session,
     IN DWORD dwSasType)
 {
     DWORD wlxAction = WLX_SAS_ACTION_NONE;
-    PSID LogonSid = NULL; /* FIXME */
     BOOL bSecure = TRUE;
 
     switch (dwSasType)
@@ -1769,37 +1756,28 @@ DispatchSAS(
             {
                 case STATE_INIT:
                     Session->LogonState = STATE_LOGGED_OFF;
-                    RemoveStatusMessage(Session);
-                    Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+                    WlDisplaySasNotice(Session);
                     return;
 
                 case STATE_LOGGED_OFF:
                     Session->LogonState = STATE_LOGGED_OFF_SAS;
                     LogonStage("logged-out-sas");
 
-                    CloseAllDialogWindows();
-
                     Session->Options = 0;
 
-                    wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOutSAS(
-                        Session->Gina.Context,
-                        Session->SASAction,
-                        &Session->LogonId,
-                        LogonSid,
-                        &Session->Options,
-                        &Session->UserToken,
-                        &Session->MprNotifyInfo,
-                        (PVOID*)&Session->Profile);
+                    wlxAction = WlHostLoggedOutSas(Session);
                     break;
 
                 case STATE_LOGGED_OFF_SAS:
                     /* Ignore SAS if we are already in an SAS state */
+                    LogonStage("logged-out-sas-ignored");     /* the lab counts the extra SAS a sign-out queues */
                     return;
 
                 case STATE_LOGGED_ON:
                     Session->LogonState = STATE_LOGGED_ON_SAS;
                     SwitchDesktop(Session->WinlogonDesktop);
-                    wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
+                    /* The host shows the Ctrl+Alt+Del options and is gone on return. */
+                    wlxAction = WlHostLoggedOnSas(Session);
                     if ((wlxAction == WLX_SAS_ACTION_NONE) ||
                         (wlxAction == WLX_SAS_ACTION_TASKLIST))
                     {
@@ -1827,9 +1805,10 @@ DispatchSAS(
                 case STATE_LOCKED:
                     Session->LogonState = STATE_LOCKED_SAS;
 
-                    CloseAllDialogWindows();
-
-                    wlxAction = (DWORD)Session->Gina.Functions.WlxWkstaLockedSAS(Session->Gina.Context, dwSasType);
+                    /* The SAS brings up the unlock page; the station stays locked
+                     * until the host's unlock comes back as WLHOST_EVENT_UNLOCK. */
+                    WlHostLockedSas(Session);
+                    wlxAction = WLX_SAS_ACTION_NONE;
                     break;
 
                 case STATE_LOCKED_SAS:
@@ -1845,19 +1824,13 @@ DispatchSAS(
             return;
 
         case WLX_SAS_TYPE_SCRNSVR_TIMEOUT:
-            if (!Session->Gina.Functions.WlxScreenSaverNotify(Session->Gina.Context, &bSecure))
+            bSecure = WlHostScreenSaverSecure(Session);     /* msgina's WlxScreenSaverNotify, absorbed */
+            StartScreenSaver(Session);
+            if (bSecure)
             {
-                /* Skip start of screen saver */
-                SetEvent(Session->hEndOfScreenSaver);
-            }
-            else
-            {
-                StartScreenSaver(Session);
-                if (bSecure)
-                {
-                    wlxAction = WLX_SAS_ACTION_LOCK_WKSTA;
-//                    DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
-                }
+                g_SecureSaverLock = TRUE;
+                wlxAction = WLX_SAS_ACTION_LOCK_WKSTA;
+//                DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
             }
             break;
 
@@ -1867,6 +1840,7 @@ DispatchSAS(
     }
 
     DoGenericAction(Session, wlxAction);
+    g_SecureSaverLock = FALSE;
 
     if (dwSasType != WLX_SAS_TYPE_CTRL_ALT_DEL)
         return;
@@ -1879,8 +1853,60 @@ DispatchSAS(
     else if (Session->LogonState == STATE_LOCKED_SAS)
     {
         Session->LogonState = STATE_LOCKED;
-        Session->Gina.Functions.WlxDisplayLockedNotice(Session->Gina.Context);
     }
+}
+
+/* Verdicts and notices from RPC and supervisor threads, replayed here (hostlogon.c). */
+static
+VOID
+HostEvent(
+    IN OUT PWLSESSION Session,
+    IN DWORD Event)
+{
+    switch (Event)
+    {
+        case WLHOST_EVENT_ENDED:
+            WlHostRelaunch(Session);
+            break;
+        case WLHOST_EVENT_UNLOCK:
+            DoGenericAction(Session, WLX_SAS_ACTION_UNLOCK_WKSTA);
+            break;
+        case WLHOST_EVENT_MUST_CHANGE:
+            if (Session->LogonState == STATE_LOCKED || Session->LogonState == STATE_LOCKED_SAS)
+                WlHostMustChange(Session);
+            break;
+        case WLHOST_EVENT_SHUTDOWN:
+            DoGenericAction(Session, WLX_SAS_ACTION_SHUTDOWN_POWER_OFF);
+            break;
+        case WLHOST_EVENT_RESTART:
+            DoGenericAction(Session, WLX_SAS_ACTION_SHUTDOWN_REBOOT);
+            break;
+        case WLHOST_EVENT_SLEEP:
+            DoGenericAction(Session, WLX_SAS_ACTION_SHUTDOWN_SLEEP);
+            break;
+        default:
+            WARN("Unknown host event %lu\n", Event);
+            break;
+    }
+}
+
+/* A SAS (not the activity notice of the screen saver) ends a secure-desktop prompt
+ * and waits for its thread before anything in the worker switches desktops, and
+ * holds Begin off until the worker has returned by whichever of its exits; a SAS
+ * between Begin's gate and the switch finds the state set and waits too */
+static
+VOID
+DispatchSAS(
+    IN OUT PWLSESSION Session,
+    IN DWORD dwSasType)
+{
+    if (dwSasType != WLX_SAS_TYPE_SCRNSVR_ACTIVITY)
+        SecDeskEndPromptAndWait(Session);
+
+    DispatchSASWorker(Session, dwSasType);
+
+    if (dwSasType != WLX_SAS_TYPE_SCRNSVR_ACTIVITY)
+        SecDeskReleaseHold(Session);
 }
 
 static
@@ -1983,8 +2009,8 @@ SASWindowProc(
                 case IDHK_CTRL_ALT_DEL:
                 {
                     TRACE("SAS: CONTROL+ALT+DELETE\n");
-                    if (!Session->Gina.UseCtrlAltDelete)
-                        break;
+                    /* Without a GINA, Ctrl+Alt+Del is always a SAS, whether or not
+                     * DisableCAD makes it optional. */
                     PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
                     return TRUE;
                 }
@@ -2172,6 +2198,11 @@ SASWindowProc(
             DispatchSAS(Session, (DWORD)wParam);
             return TRUE;
         }
+        case WL_WM_HOST_EVENT:
+        {
+            HostEvent(Session, (DWORD)wParam);
+            return TRUE;
+        }
         case WL_WM_SETUP_DONE:
         {
             RegisterHotKeys(Session, hwndDlg);
@@ -2236,6 +2267,8 @@ InitializeSAS(
         ERR("WL: Failed to register SAS window\n");
         goto cleanup;
     }
+
+    WlHostAttach(Session);
 
     if (!SetDefaultLanguage(NULL))
         return FALSE;

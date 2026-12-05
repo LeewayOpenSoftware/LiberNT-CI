@@ -25,6 +25,7 @@ list(APPEND SOURCE
     Control_RunDLLW.cpp
     DragDrop.cpp
     ExtractIconEx.cpp
+    FileTypeName.cpp
     FindExecutable.cpp
     FontsFolderExtension.cpp
     GetDisplayNameOf.cpp
@@ -48,9 +49,11 @@ list(APPEND SOURCE
     SHGetFolderPathToken.cpp
     RealShellExecuteEx.cpp
     RecentDocs.cpp
+    RunFileDlg.cpp
     RegItemDisplayName.cpp
     RegItemParse.cpp
     RegenerateUserEnvironment.cpp
+    RunAsVerb.cpp
     SearchFolder.cpp
     SHAppBarMessage.cpp
     SHChangeNotify.cpp
@@ -60,10 +63,12 @@ list(APPEND SOURCE
     SHEvaluateSystemCommandTemplate.cpp
     SHGetComputerDisplayNameW.cpp
     SHGetUnreadMailCountW.cpp
+    SHTestTokenPrivilegeW.cpp
     SHIsBadInterfacePtr.cpp
     SHParseDisplayName.cpp
     SHRestricted.cpp
     SHShouldShowWizards.cpp
+    SHTestTokenPrivilegeW.cpp
     SHEnumerateUnreadMailAccountsW.cpp
     She.cpp
     #ShellExec_RunDLL.cpp # Broke on Windows

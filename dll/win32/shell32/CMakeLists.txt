@@ -12,7 +12,7 @@ include_directories(
     ${CMAKE_CURRENT_BINARY_DIR})
 
 add_rpc_files(client
-    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/seclogon.idl)
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/appinfo.idl)
 
 add_definitions(
     -D_SHELL32_
@@ -33,6 +33,7 @@ list(APPEND SOURCE
     changenotify.cpp
     windowpropertystore.cpp
     dialogs/dialogs.cpp
+    dialogs/shutdown.cpp
     dialogs/drive.cpp
     dialogs/drvdefext.cpp
     dialogs/filedefext.cpp
@@ -126,8 +127,8 @@ list(APPEND PCH_SKIP_SOURCE
     ${WINE_SOURCE}
     elevate.c
     network_address.c
-    vista.c
-    ${CMAKE_CURRENT_BINARY_DIR}/seclogon_c.c
+    regmui.c
+    ${CMAKE_CURRENT_BINARY_DIR}/appinfo_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 
 file(GLOB_RECURSE shell32_rc_deps res/*.*)
@@ -192,9 +193,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(shell32 PRIVATE -Wno-single-bit-bitfield-constant-conversion)
 endif()
 target_link_libraries(shell32 shellmenu shelldesktop shell32_shared wine uuid recyclebin cpprt atl_classes oldnames)
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
-    target_link_libraries(shell32 evalcmd)
-endif()
+target_link_libraries(shell32 evalcmd)
 add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv explorerframe version fmifs netapi32 secur32 gdiplus iphlpapi propsys oleacc)
 add_importlibs(shell32 windows.storage advapi32 rpcrt4 gdi32 user32 comctl32 comdlg32 shlwapi shcore msvcrt kernel32 ntdll)
 add_dependencies(shell32 stdole2) # shell32_shldisp.tlb needs stdole2.tlb

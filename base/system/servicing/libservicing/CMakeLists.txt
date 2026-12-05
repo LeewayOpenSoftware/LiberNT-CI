@@ -1,5 +1,5 @@
-# LiberNT Update, stage 1 core (libservicing). STANDALONE: no parent CMakeLists.txt includes this
-# directory, so it is not part of the global build or the ISO (owner condition 3).
+# Orosi/LiberNT Update, stage 1 core (libservicing). The setup bootstrap still
+# decides when staged binaries are installed into an image.
 #
 # To try it in a local, uncommitted tree add to base/system/CMakeLists.txt:
 #     add_subdirectory(servicing/libservicing)
@@ -19,6 +19,7 @@ list(APPEND SOURCE
     pending.c
     servicing.c
     fetch.c
+    package.c
     ../pending/s1core.c)
 
 add_library(libservicing ${SOURCE})

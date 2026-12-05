@@ -28,13 +28,11 @@ list(APPEND SOURCE
     client/except.c
     client/fiber.c
     client/handle.c
-    client/heapmem.c
     client/job.c
     client/loader.c
     client/mui.c
     client/path.c
     client/pathansi.c
-    client/perfcnt.c
     client/power.c
     client/privatens.c
     client/proc.c
@@ -91,7 +89,6 @@ list(APPEND SOURCE
     wine/muldiv.c
     wine/profile.c
     wine/res.c
-    wine/timezone.c
     winnls/string/caldate.c
     winnls/string/casemap.c
     winnls/string/collation.c
@@ -116,14 +113,6 @@ if(MSVC)
 elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # Disable warning: 'variable' defined but not used
     set_source_files_properties(winnls/string/locale.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-variable")
-endif()
-
-if(ARCH STREQUAL "amd64")
-    list(APPEND ASM_SOURCE
-        client/amd64/except.S)
-else()
-    list(APPEND SOURCE
-        client/raise.c)
 endif()
 
 if(ARCH STREQUAL "i386")

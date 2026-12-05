@@ -107,7 +107,8 @@ static BOOLEAN
 MiClonePteMayBeClone(PMI_ADDRESS_SPACE Space, MI_PTE Pte)
 {
     if (MiArchPteIsValid(Pte))
-        return (MI_PFN_FLAGS(&Space->System->Pfn.Pfn[MiArchPteFrame(Pte)]) & MI_PFN_FLAG_PROTOTYPE) != 0;
+        return MiArchPteFrame(Pte) < Space->System->Pfn.FrameCount &&
+               (MI_PFN_FLAGS(&Space->System->Pfn.Pfn[MiArchPteFrame(Pte)]) & MI_PFN_FLAG_PROTOTYPE) != 0;
     return MiSoftKind(Pte) == MiSoftPrototype;
 }
 
@@ -234,9 +235,8 @@ static VOID
 MiCloneReleaseMapping(PMI_ADDRESS_SPACE Space, PMI_CLONE_REF Ref, ULONG64 Va,
                        PMI_PTE Slot, ULONG TableFrame, MI_PTE NewValue)
 {
-    MI_PTE Pte = MiArchPteRead(Slot);
+    MI_PTE Pte = MiPtWrite(Space, Va, Slot, TableFrame, NewValue);
 
-    MiPtWrite(Space, Va, Slot, TableFrame, NewValue);
     if (MiArchPteIsValid(Pte))
     {
         ULONG Frame = (ULONG)MiArchPteFrame(Pte);
@@ -274,7 +274,7 @@ MiCloneDeletePage(PMI_ADDRESS_SPACE Space, ULONG64 Va, PMI_PTE Slot, ULONG Table
     {
         ULONG Frame = (ULONG)MiArchPteFrame(Pte);
 
-        MiPtWrite(Space, Va, Slot, TableFrame, NewValue);
+        Pte = MiPtWrite(Space, Va, Slot, TableFrame, NewValue);
         if (MiArchPteIsDirty(Pte))
             MiPfnSetModified(&Space->System->Pfn, Frame);
         MI_ATOMIC_ADD64(&Space->ResidentPages, -1);
@@ -543,7 +543,8 @@ static BOOLEAN
 MiClonePrivatePte(PMI_SYSTEM System, MI_PTE Pte)
 {
     if (MiArchPteIsValid(Pte))
-        return !(MI_PFN_FLAGS(&System->Pfn.Pfn[MiArchPteFrame(Pte)]) & MI_PFN_FLAG_PROTOTYPE);
+        return MiArchPteFrame(Pte) < System->Pfn.FrameCount &&
+               !(MI_PFN_FLAGS(&System->Pfn.Pfn[MiArchPteFrame(Pte)]) & MI_PFN_FLAG_PROTOTYPE);
     return MiSoftKind(Pte) == MiSoftTransition || MiSoftKind(Pte) == MiSoftPageFile;
 }
 
@@ -796,11 +797,12 @@ MiClonePublishPage(PMI_ADDRESS_SPACE Source, PMI_ADDRESS_SPACE Target, PMI_CLONE
         Page->References++;
         if (Valid)
         {
-            MiPtWrite(Source, Va, SourceSlot, SourceTable,
-                       MiArchPteMakeLeaf(Frame, MiCloneLeafProtection(Protection), MI_LEAF_USER));
+            MI_PTE Replaced = MiPtWrite(Source, Va, SourceSlot, SourceTable,
+                                        MiArchPteMakeLeaf(Frame, MiCloneLeafProtection(Protection), MI_LEAF_USER));
+
             Work->Flush = TRUE;
             Plan->Flushes++;
-            if (MiArchPteIsDirty(Pte))
+            if (MiArchPteIsDirty(Pte) || MiArchPteIsDirty(Replaced))
                 MiPfnSetModified(&Source->System->Pfn, Frame);
         }
         else

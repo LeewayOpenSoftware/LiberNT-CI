@@ -65,75 +65,16 @@ WINE_DEFAULT_DEBUG_CHANNEL(winlogon);
 #include "resource.h"
 
 #define WL_WM_SETUP_DONE (WM_USER + 0x0100)
+/* Posted to the SAS window by hostlogon.c from RPC and supervisor threads (wParam = WLHOST_EVENT_*). */
+#define WL_WM_HOST_EVENT (WM_USER + 0x0101)
+#define WLHOST_EVENT_ENDED          1   /* the live host left; relaunch per state */
+#define WLHOST_EVENT_UNLOCK         2   /* a verified unlock for the session user */
+#define WLHOST_EVENT_SHUTDOWN       3   /* power flyout while locked or logged off outside a SAS */
+#define WLHOST_EVENT_RESTART        4
+#define WLHOST_EVENT_MUST_CHANGE    5   /* the unlock credentials must change their password first */
+#define WLHOST_EVENT_SLEEP          6   /* power flyout Sleep while locked or logged off outside a SAS */
 
-typedef BOOL (WINAPI * PFWLXNEGOTIATE)  (DWORD, DWORD *);
-typedef BOOL (WINAPI * PFWLXINITIALIZE) (LPWSTR, HANDLE, PVOID, PVOID, PVOID *);
-typedef VOID (WINAPI * PFWLXDISPLAYSASNOTICE) (PVOID);
-typedef int  (WINAPI * PFWLXLOGGEDOUTSAS) (PVOID, DWORD, PLUID, PSID, PDWORD,
-                                           PHANDLE, PWLX_MPR_NOTIFY_INFO,
-                                           PVOID *);
-typedef BOOL (WINAPI * PFWLXACTIVATEUSERSHELL) (PVOID, PWSTR, PWSTR, PVOID);
-typedef int  (WINAPI * PFWLXLOGGEDONSAS) (PVOID, DWORD, PVOID);
-typedef VOID (WINAPI * PFWLXDISPLAYLOCKEDNOTICE) (PVOID);
-typedef int  (WINAPI * PFWLXWKSTALOCKEDSAS) (PVOID, DWORD);
-typedef BOOL (WINAPI * PFWLXISLOCKOK) (PVOID);
-typedef BOOL (WINAPI * PFWLXISLOGOFFOK) (PVOID);
-typedef VOID (WINAPI * PFWLXLOGOFF) (PVOID);
-typedef VOID (WINAPI * PFWLXSHUTDOWN) (PVOID, DWORD);
-
-/* version 1.1 */
-
-typedef BOOL (WINAPI * PFWLXSCREENSAVERNOTIFY) (PVOID, BOOL *);
-typedef BOOL (WINAPI * PFWLXSTARTAPPLICATION) (PVOID, PWSTR, PVOID, PWSTR);
-
-/* version 1.3 */
-
-typedef BOOL (WINAPI * PFWLXNETWORKPROVIDERLOAD) (PVOID, PWLX_MPR_NOTIFY_INFO);
-typedef BOOL (WINAPI * PFWLXDISPLAYSTATUSMESSAGE) (PVOID, HDESK, DWORD, PWSTR, PWSTR);
-typedef BOOL (WINAPI * PFWLXGETSTATUSMESSAGE) (PVOID, DWORD *, PWSTR, DWORD);
-typedef BOOL (WINAPI * PFWLXREMOVESTATUSMESSAGE) (PVOID);
-
-typedef struct _GINAFUNCTIONS
-{
-    /* Functions always available for a valid GINA */
-    PFWLXNEGOTIATE            WlxNegotiate; /* optional */
-    PFWLXINITIALIZE           WlxInitialize;
-
-    /* Functions available if WlxVersion >= WLX_VERSION_1_0 (MS Windows 3.5.0) */
-    PFWLXDISPLAYSASNOTICE     WlxDisplaySASNotice;
-    PFWLXLOGGEDOUTSAS         WlxLoggedOutSAS;
-    PFWLXACTIVATEUSERSHELL    WlxActivateUserShell;
-    PFWLXLOGGEDONSAS          WlxLoggedOnSAS;
-    PFWLXDISPLAYLOCKEDNOTICE  WlxDisplayLockedNotice;
-    PFWLXWKSTALOCKEDSAS       WlxWkstaLockedSAS;
-    PFWLXISLOCKOK             WlxIsLockOk;
-    PFWLXISLOGOFFOK           WlxIsLogoffOk;
-    PFWLXLOGOFF               WlxLogoff;
-    PFWLXSHUTDOWN             WlxShutdown;
-
-    /* Functions available if WlxVersion >= WLX_VERSION_1_1 (MS Windows 3.5.1) */
-    PFWLXSCREENSAVERNOTIFY    WlxScreenSaverNotify; /* optional */
-    PFWLXSTARTAPPLICATION     WlxStartApplication; /* optional */
-
-    /* Functions available if WlxVersion >= WLX_VERSION_1_2 (MS Windows NT 4.0) */
-
-    /* Functions available if WlxVersion >= WLX_VERSION_1_3 (MS Windows 2000) */
-    PFWLXNETWORKPROVIDERLOAD  WlxNetworkProviderLoad; /* not called ATM */
-    PFWLXDISPLAYSTATUSMESSAGE WlxDisplayStatusMessage;
-    PFWLXGETSTATUSMESSAGE     WlxGetStatusMessage; /* doesn't need to be called */
-    PFWLXREMOVESTATUSMESSAGE  WlxRemoveStatusMessage;
-
-    /* Functions available if WlxVersion >= WLX_VERSION_1_4 (MS Windows XP) */
-} GINAFUNCTIONS, *PGINAFUNCTIONS;
-
-typedef struct _GINAINSTANCE
-{
-    HMODULE hDllInstance;
-    GINAFUNCTIONS Functions;
-    PVOID Context;
-    DWORD Version;
-    BOOL UseCtrlAltDelete;
-} GINAINSTANCE, *PGINAINSTANCE;
+/* The GINA interface is gone: the LogonUI host is the only logon path. */
 
 
 /*
@@ -222,7 +163,6 @@ typedef enum _LOGON_STATE
 
 typedef struct _WLSESSION
 {
-    GINAINSTANCE Gina;
     DWORD SASAction;
     BOOL SuppressStatus;
     BOOL TaskManHotkey;
@@ -240,6 +180,15 @@ typedef struct _WLSESSION
     HANDLE hProfileInfo;
     LOGON_STATE LogonState;
     DWORD DialogTimeout; /* Timeout for dialog boxes, in seconds */
+
+    /* Secure-desktop prompt held for the elevation broker (secdesk.c) */
+    HANDLE SecurePromptBroker;
+    HANDLE SecurePromptEnd;
+    DWORD SecurePromptBrokerPid;
+    DWORD SecurePromptTimeoutMs;
+    DWORD SecurePromptStart; /* GetTickCount at Begin */
+    DWORD SecurePromptGeneration; /* bumped at every clear */
+    LONG SecurePromptHold; /* non-zero while a SAS, lock or logoff action runs */
     LARGE_INTEGER LastLogon;
 
     /* Screen-saver informations */
@@ -259,6 +208,8 @@ typedef struct _WLSESSION
     DWORD Options;
     WLX_MPR_NOTIFY_INFO MprNotifyInfo;
     PWLX_PROFILE_V2_0 Profile;
+
+    BOOL HostAutoSas;           /* the pending SAS came from hostlogon.c, not from the user */
 } WLSESSION, *PWLSESSION;
 
 typedef enum _NOTIFICATION_TYPE
@@ -328,9 +279,292 @@ CallNotificationDlls(
     PWLSESSION pSession,
     NOTIFICATION_TYPE Type);
 
+/* rpclogonui.c */
+#include <wluiauth.h>
+struct _WLUI_COMMAND;
+
+typedef DWORD (*WLUI_SUBMIT_HANDLER)(
+    _In_ PWLUI_LAUNCH_STATE State,
+    _In_ WLUI_AUTH_ROLE Role,
+    _In_ DWORD Scenario,
+    _In_ const GUID *ProviderClsid,
+    _In_ DWORD AuthenticationPackage,
+    _In_reads_bytes_(cbSerialization) const BYTE *Serialization,
+    _In_ DWORD cbSerialization);
+
+typedef DWORD (*WLUI_ACTION_HANDLER)(
+    _In_ PWLUI_LAUNCH_STATE State,
+    _In_ WLUI_AUTH_ROLE Role,
+    _In_ DWORD Action);
+
+BOOL
+WluiServerStart(VOID);
+
+PWLUI_LAUNCH_STATE
+WluiLaunchRegister(
+    _In_ DWORD Pid,
+    _In_ PSID Sid,
+    _In_ WLUI_AUTH_ROLE Role,
+    _In_opt_ const GUID *RequestedId,
+    _Out_ GUID *LaunchId);
+
+VOID
+WluiLaunchUnregister(
+    _In_ PWLUI_LAUNCH_STATE State);
+
+DWORD
+WluiLaunchPostCommand(
+    _In_ PWLUI_LAUNCH_STATE State,
+    _In_ const struct _WLUI_COMMAND *Command);
+
+BOOL
+WluiLaunchWaitShown(
+    _In_ PWLUI_LAUNCH_STATE State,
+    _In_ DWORD Sequence,
+    _In_ DWORD TimeoutMs);
+
+BOOL
+WluiLaunchWaitReady(
+    _In_ PWLUI_LAUNCH_STATE State,
+    _In_ DWORD TimeoutMs);
+
+ULONGLONG
+WluiLaunchLastHeartbeat(
+    _In_ PWLUI_LAUNCH_STATE State);
+
+BOOL
+WluiLaunchExited(
+    _In_ PWLUI_LAUNCH_STATE State,
+    _Out_opt_ DWORD *Reason);
+
+VOID
+WluiSetSubmitHandler(
+    _In_opt_ WLUI_SUBMIT_HANDLER Handler);
+
+VOID
+WluiSetActionHandler(
+    _In_opt_ WLUI_ACTION_HANDLER Handler);
+
+/* hostlaunch.c */
+#include <wlrecovery.h>
+typedef struct _WLHOST_LAUNCH *PWLHOST_LAUNCH;
+typedef VOID (*WLHOST_ENDED_CALLBACK)(_In_ PWLHOST_LAUNCH Launch);
+
+/* Why nothing can be launched (the N4 dialog says it). */
+typedef enum _WLHOST_TERMINAL
+{
+    WlHostTerminalNone = 0,
+    WlHostTerminalLevels,       /* every tier failed or the launch cap was hit */
+    WlHostTerminalMissing,      /* neither logonuihost.exe nor logonrecovery.exe is there (R1b) */
+    WlHostTerminalPolicy        /* 8.10 c: policy forbids the password-only tiers */
+} WLHOST_TERMINAL;
+
+VOID
+WlHostLog(
+    _In_ WORD Type,
+    _In_ PCWSTR Text);
+
+VOID
+WlHostInit(VOID);
+
+VOID
+WlHostSetEndedCallback(
+    _In_opt_ WLHOST_ENDED_CALLBACK Callback);
+
+VOID
+WlHostOnSas(VOID);
+
+BOOL
+WlHostIsTerminal(VOID);
+
+PWLHOST_LAUNCH
+WlHostStart(
+    _In_ DWORD Scenario,
+    _Out_ PBOOL Terminal,
+    _Out_ WLHOST_TERMINAL *Reason);
+
+BOOL
+WlHostWaitReady(
+    _In_ PWLHOST_LAUNCH Launch,
+    _In_ DWORD TimeoutMs);
+
+DWORD
+WlHostPost(
+    _In_ PWLHOST_LAUNCH Launch,
+    _In_ const struct _WLUI_COMMAND *Command);
+
+BOOL
+WlHostWaitShown(
+    _In_ PWLHOST_LAUNCH Launch,
+    _In_ DWORD Sequence,
+    _In_ DWORD TimeoutMs);
+
+HANDLE
+WlHostEndedEvent(
+    _In_ PWLHOST_LAUNCH Launch);
+
+BOOL
+WlHostHasEnded(
+    _In_ PWLHOST_LAUNCH Launch,
+    _Out_opt_ WLREC_END *End,
+    _Out_opt_ PDWORD ExitCode);
+
+PWLUI_LAUNCH_STATE
+WlHostState(
+    _In_ PWLHOST_LAUNCH Launch);
+
+VOID
+WlHostStop(
+    _In_ PWLHOST_LAUNCH Launch);
+
+/* hostlogon.c */
+VOID
+WlHostLogonInit(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostAttach(
+    _In_ PWLSESSION Session);
+
+DWORD
+WlHostLoggedOutSas(
+    _In_ PWLSESSION Session);
+
+DWORD
+WlHostLoggedOnSas(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostLock(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostLockedSas(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostMustChange(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostLogoffAborted(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostRelaunch(
+    _In_ PWLSESSION Session);
+
+BOOL
+WlHostScreenSaverSecure(
+    _In_ PWLSESSION Session);
+
+BOOL
+WlHostIsLockOk(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostDisplaySasNotice(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostStatus(
+    _In_ PCWSTR Text);
+
+/* transition.c */
+typedef struct _WL_COVER *PWL_COVER;
+
+PWL_COVER
+WlSwitchDesktopCovered(
+    _In_ HDESK From,
+    _In_ HDESK To);
+
+VOID
+WlCoverRelease(
+    _In_opt_ PWL_COVER Cover);
+
+UINT
+WlHostStatusText(
+    _In_ UINT ResourceId);
+
+VOID
+WlHostWaitStatusShown(VOID);
+
+BOOL
+WlHostShowUnlockWelcome(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostThemeWait(VOID);
+
+VOID
+WlHostThemeWatch(VOID);
+
+VOID
+WlHostCreateDesktopSwitchEvent(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostWaitDesktopSwitch(
+    _In_ PWLSESSION Session);
+
+VOID
+WlHostBeforeDesktopSwitch(VOID);
+
+VOID
+WlHostAfterDesktopSwitch(VOID);
+
+VOID
+WlHostLogonFailed(
+    _In_ NTSTATUS Status);
+
+BOOL
+WlHostStartApplication(
+    _In_ PWLSESSION Session,
+    _In_ PCWSTR Desktop,
+    _In_opt_ PVOID Environment,
+    _In_ PCWSTR Command);
+
+BOOL
+WlHostActivateUserShell(
+    _In_ PWLSESSION Session,
+    _In_opt_ PVOID Environment);
+
+/* reminder.c */
+typedef struct _WLR_REMINDER
+{
+    HANDLE Process;             /* held so the PID cannot be reused under us */
+    DWORD Pid;
+} WLR_REMINDER, *PWLR_REMINDER;
+
+BOOL
+WlrShowShutdownReminder(
+    _Out_ PWLR_REMINDER Reminder,
+    _In_opt_ PCWSTR Message,
+    _In_ ULONG TimeoutSeconds,
+    _In_ BOOL Reboot);
+
+VOID
+WlrDismissShutdownReminder(
+    _Inout_ PWLR_REMINDER Reminder);
+
+VOID
+WlrShowAbortNotice(VOID);
+
 /* rpcserver.c */
 BOOL
 StartRpcServer(VOID);
+
+/* secdesk.c */
+BOOL
+StartSecureDesktopServer(VOID);
+
+VOID
+SecDeskEndPromptAndWait(
+    IN PWLSESSION Session);
+
+VOID
+SecDeskReleaseHold(
+    IN PWLSESSION Session);
 
 /* sas.c */
 extern LUID LuidNone;
@@ -399,6 +633,9 @@ GetSetupType(VOID);
 BOOL
 RunSetup(VOID);
 
+VOID
+WlRunSetupAccountRetire(VOID);
+
 /* shutdown.h */
 DWORD
 TerminateSystemShutdown(VOID);
@@ -426,55 +663,26 @@ DisplayStatusMessage(IN PWLSESSION Session,
                      IN HDESK hDesktop,
                      IN UINT ResourceId);
 
-BOOL
-RemoveStatusMessage(IN PWLSESSION Session);
-
 /* wlx.c */
-VOID
-InitDialogListHead(VOID);
-
-VOID
-CloseAllDialogWindows(VOID);
-
-BOOL
-GinaInit(IN OUT PWLSESSION Session);
-
 BOOL
 CreateWindowStationAndDesktops(
     _Inout_ PWLSESSION Session);
-
-
-VOID WINAPI WlxUseCtrlAltDel(HANDLE hWlx);
-VOID WINAPI WlxSetContextPointer(HANDLE hWlx, PVOID pWlxContext);
-VOID WINAPI WlxSasNotify(HANDLE hWlx, DWORD dwSasType);
-BOOL WINAPI WlxSetTimeout(HANDLE hWlx, DWORD Timeout);
-int WINAPI WlxAssignShellProtection(HANDLE hWlx, HANDLE hToken, HANDLE hProcess, HANDLE hThread);
-int WINAPI WlxMessageBox(HANDLE hWlx, HWND hwndOwner, LPWSTR lpszText, LPWSTR lpszTitle, UINT fuStyle);
-int WINAPI WlxDialogBox(HANDLE hWlx, HANDLE hInst, LPWSTR lpszTemplate, HWND hwndOwner, DLGPROC dlgprc);
-int WINAPI WlxDialogBoxParam(HANDLE hWlx, HANDLE hInst, LPWSTR lpszTemplate, HWND hwndOwner, DLGPROC dlgprc, LPARAM dwInitParam);
-int WINAPI WlxDialogBoxIndirect(HANDLE hWlx, HANDLE hInst, LPCDLGTEMPLATE hDialogTemplate, HWND hwndOwner, DLGPROC dlgprc);
-int WINAPI WlxDialogBoxIndirectParam(HANDLE hWlx, HANDLE hInst, LPCDLGTEMPLATE hDialogTemplate, HWND hwndOwner, DLGPROC dlgprc, LPARAM dwInitParam);
-int WINAPI WlxSwitchDesktopToUser(HANDLE hWlx);
-int WINAPI WlxSwitchDesktopToWinlogon(HANDLE hWlx);
-int WINAPI WlxChangePasswordNotify(HANDLE hWlx, PWLX_MPR_NOTIFY_INFO pMprInfo, DWORD dwChangeInfo);
-BOOL WINAPI WlxGetSourceDesktop(HANDLE hWlx, PWLX_DESKTOP* ppDesktop);
-BOOL WINAPI WlxSetReturnDesktop(HANDLE hWlx, PWLX_DESKTOP pDesktop);
-BOOL WINAPI WlxCreateUserDesktop(HANDLE hWlx, HANDLE hToken, DWORD Flags, PWSTR pszDesktopName, PWLX_DESKTOP* ppDesktop);
-int WINAPI WlxChangePasswordNotifyEx(HANDLE hWlx, PWLX_MPR_NOTIFY_INFO pMprInfo, DWORD dwChangeInfo, PWSTR ProviderName, PVOID Reserved);
-BOOL WINAPI WlxCloseUserDesktop(HANDLE hWlx, PWLX_DESKTOP pDesktop, HANDLE hToken);
-BOOL WINAPI WlxSetOption(HANDLE hWlx, DWORD Option, ULONG_PTR Value, ULONG_PTR* OldValue);
-BOOL WINAPI WlxGetOption(HANDLE hWlx, DWORD Option, ULONG_PTR* Value);
-VOID WINAPI WlxWin31Migrate(HANDLE hWlx);
-BOOL WINAPI WlxQueryClientCredentials(PWLX_CLIENT_CREDENTIALS_INFO_V1_0 pCred);
-BOOL WINAPI WlxQueryInetConnectorCredentials(PWLX_CLIENT_CREDENTIALS_INFO_V1_0 pCred);
-DWORD WINAPI WlxQueryConsoleSwitchCredentials(PWLX_CONSOLESWITCH_CREDENTIALS_INFO_V1_0 pCred);
-BOOL WINAPI WlxQueryTsLogonCredentials(PWLX_CLIENT_CREDENTIALS_INFO_V2_0 pCred);
-BOOL WINAPI WlxDisconnect(VOID);
-DWORD WINAPI WlxQueryTerminalServicesData(HANDLE hWlx, PWLX_TERMINAL_SERVICES_DATA pTSData, WCHAR* UserName, WCHAR* Domain);
 
 /* winlogon.c */
 VOID
 LogonStage(
     _In_ PCSTR Stage);
+
+/* bootspinner.c */
+VOID
+WlBootSpinnerShow(
+    _Inout_ PWLSESSION Session);
+
+VOID
+WlBootSpinnerStop(VOID);
+
+/* uacupgrade.c */
+VOID
+WlApplyUacUpgradeRule(VOID);
 
 #endif /* __WINLOGON_MAIN_H__ */

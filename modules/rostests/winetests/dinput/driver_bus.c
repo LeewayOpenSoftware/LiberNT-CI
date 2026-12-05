@@ -41,6 +41,10 @@
 #include "initguid.h"
 #include "driver_hid.h"
 
+#ifdef _MSC_VER
+int _fltused = 0;
+#endif
+
 typedef ULONG PNP_DEVICE_STATE;
 #define PNP_DEVICE_REMOVED 8
 
@@ -534,7 +538,7 @@ struct func_device
     struct device base;
     DEVICE_OBJECT *pdo; /* lower PDO */
     UNICODE_STRING control_iface;
-    char devices_buffer[offsetof( DEVICE_RELATIONS, Objects[128] )];
+    char devices_buffer[(offsetof( DEVICE_RELATIONS, Objects ) + 128 * sizeof(((DEVICE_RELATIONS *)0)->Objects[0]))];
     DEVICE_RELATIONS *devices;
 };
 

@@ -57,6 +57,7 @@ LogonStage(
     OutputDebugStringA(Line);
 }
 
+
 /**
  * @brief
  * Duplicates the given string, allocating a buffer on the heap.
@@ -325,74 +326,18 @@ DisplayStatusMessage(
 {
     WCHAR StatusMsg[MAX_PATH];
 
-    if (Session->Gina.Version < WLX_VERSION_1_3)
-        return TRUE;
-
     if (Session->SuppressStatus)
         return TRUE;
 
-    if (LoadStringW(hAppInstance, ResourceId, StatusMsg, MAX_PATH) == 0)
-        return FALSE;
+    UNREFERENCED_PARAMETER(hDesktop);
 
-    return Session->Gina.Functions.WlxDisplayStatusMessage(Session->Gina.Context, hDesktop, 0, NULL, StatusMsg);
-}
-
-
-BOOL
-RemoveStatusMessage(
-    IN PWLSESSION Session)
-{
-    if (Session->Gina.Version < WLX_VERSION_1_3)
+    /* The host shows status in place; it keeps the text until the next command. */
+    ResourceId = WlHostStatusText(ResourceId);
+    if (ResourceId == 0)
         return TRUE;
-
-    return Session->Gina.Functions.WlxRemoveStatusMessage(Session->Gina.Context);
-}
-
-
-static
-INT_PTR
-CALLBACK
-GinaLoadFailedWindowProc(
-    IN HWND hwndDlg,
-    IN UINT uMsg,
-    IN WPARAM wParam,
-    IN LPARAM lParam)
-{
-    switch (uMsg)
-    {
-        case WM_COMMAND:
-        {
-            switch (LOWORD(wParam))
-            {
-                case IDOK:
-                    EndDialog(hwndDlg, IDOK);
-                    return TRUE;
-            }
-            break;
-        }
-
-        case WM_INITDIALOG:
-        {
-            int len;
-            WCHAR templateText[MAX_PATH], text[MAX_PATH];
-
-            len = GetDlgItemTextW(hwndDlg, IDC_GINALOADFAILED, templateText, MAX_PATH);
-            if (len)
-            {
-                wsprintfW(text, templateText, (LPWSTR)lParam);
-                SetDlgItemTextW(hwndDlg, IDC_GINALOADFAILED, text);
-            }
-            return TRUE;
-        }
-
-        case WM_CLOSE:
-        {
-            EndDialog(hwndDlg, IDCANCEL);
-            return TRUE;
-        }
-    }
-
-    return FALSE;
+    if (LoadStringW(hAppInstance, ResourceId, StatusMsg, MAX_PATH) != 0)
+        WlHostStatus(StatusMsg);
+    return TRUE;
 }
 
 
@@ -520,9 +465,8 @@ WinMain(
 
     ZeroMemory(WLSession, sizeof(WLSESSION));
     WLSession->DialogTimeout = 120; /* 2 minutes */
-
-    /* Initialize the dialog tracking list */
-    InitDialogListHead();
+    WlHostInit();
+    WlHostLogonInit(WLSession);     /* before the first status message, which starts a host */
 
     if (!CreateWindowStationAndDesktops(WLSession))
     {
@@ -530,6 +474,11 @@ WinMain(
         NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
         ExitProcess(1);
     }
+
+    /* The Winlogon desktop is on screen: the boot spinner goes on turning until the logon UI is up.
+     * Setup runs on the application desktop without a logon UI, so it gets no spinner. */
+    if (GetSetupType() == 0)
+        WlBootSpinnerShow(WLSession);
 
     LockWorkstation(WLSession);
 
@@ -551,29 +500,30 @@ WinMain(
     /* Wait for the LSA server */
     WaitForLsass();
 
+    /* Before the first logon: the UAC default an upgrade leaves behind */
+    WlApplyUacUpgradeRule();
+
     PublishThemeTrustFact();
 
     /* Init Notifications */
     InitNotifications();
 
-    /* Load and initialize gina */
-    if (!GinaInit(WLSession))
-    {
-        ERR("WL: Failed to initialize Gina\n");
-        // FIXME: Retrieve the real name of the GINA DLL we were trying to load.
-        // It is known only inside the GinaInit function...
-        DialogBoxParam(hAppInstance, MAKEINTRESOURCE(IDD_GINALOADFAILED), GetDesktopWindow(), GinaLoadFailedWindowProc, (LPARAM)L"msgina.dll");
-        HandleShutdown(WLSession, WLX_SAS_ACTION_SHUTDOWN_REBOOT);
-        ExitProcess(1);
-    }
-
-    LogonStage("gina-loaded");
+    /* Host mode has no GINA; the logon UI is a supervised process. */
+    LogonStage("host-mode");
+    WlHostThemeWatch();     /* msgina's WlxInitialize did this; winlogon hosts the theme hooks */
 
     SetupType = GetSetupType();
     DisplayStatusMessage(WLSession,
                          SetupType ? WLSession->ApplicationDesktop
                                    : WLSession->WinlogonDesktop,
                          IDS_REACTOSISSTARTINGUP);
+
+    /* On a normal boot (never a setup boot), finish any setup-account retirement that
+     * could not complete on an earlier boot, from this SYSTEM context before logon, so
+     * it is unaffected by the per-user LUA token filter. Launcher only; it always
+     * returns to the logon path, and does nothing unless msoobe left the marker. */
+    if (SetupType == 0)
+        WlRunSetupAccountRetire();
 
 #if 0
     /* Connect to NetLogon service (lsass.exe) */

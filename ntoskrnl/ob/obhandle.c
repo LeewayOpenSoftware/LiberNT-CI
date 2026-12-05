@@ -49,29 +49,31 @@ ObpChargeHandleCachedReferencesLocked(IN PHANDLE_TABLE HandleTable,
 }
 
 static
-VOID
+HANDLE
 NTAPI
-ObpChargeHandleCachedReferences(IN PHANDLE_TABLE HandleTable,
-                                IN HANDLE Handle,
-                                IN POBJECT_HEADER ObjectHeader)
+ObpInsertHandleEntry(IN PHANDLE_TABLE HandleTable,
+                     IN PHANDLE_TABLE_ENTRY NewEntry,
+                     IN POBJECT_HEADER ObjectHeader)
 {
 #if (NTDDI_VERSION >= NTDDI_WIN8)
     PHANDLE_TABLE_ENTRY HandleEntry;
+    HANDLE Handle;
 
     PAGED_CODE();
+
+    /* The entry stays locked until its references are charged, so no close sees it uncharged */
     KeEnterCriticalRegion();
-    HandleEntry = ExMapHandleToPointer(HandleTable, Handle);
-    ASSERT(HandleEntry != NULL);
-    if (HandleEntry)
+    Handle = ExCreateLockedHandle(HandleTable, NewEntry, &HandleEntry);
+    if (Handle)
     {
         ObpChargeHandleCachedReferencesLocked(HandleTable, Handle, HandleEntry, ObjectHeader);
         ExUnlockHandleTableEntry(HandleTable, HandleEntry);
     }
     KeLeaveCriticalRegion();
+    return Handle;
 #else
-    UNREFERENCED_PARAMETER(HandleTable);
-    UNREFERENCED_PARAMETER(Handle);
     UNREFERENCED_PARAMETER(ObjectHeader);
+    return ExCreateHandle(HandleTable, NewEntry);
 #endif
 }
 
@@ -841,8 +843,8 @@ ObpCloseHandleTableEntry(IN PHANDLE_TABLE HandleTable,
             ObjectHeader->HandleCount,
             ObjectHeader->PointerCount);
 
-    /* Check if the object has an Okay To Close procedure */
-    if (ObjectType->TypeInfo.OkayToCloseProcedure)
+    /* The rundown sweep must close every handle; honor this veto only for real closes */
+    if (!IgnoreHandleProtection && ObjectType->TypeInfo.OkayToCloseProcedure)
     {
         /* Call it and check if it's not letting us close it */
         ObpCalloutStart(&CalloutIrql);
@@ -1621,13 +1623,11 @@ ObpCreateUnnamedHandle(IN PVOID Object,
             "%s - Handle Properties: [%p-%lx-%lx]\n",
             __FUNCTION__,
             NewEntry.Object, NewEntry.ObAttributes & 3, NewEntry.GrantedAccess);
-    Handle = ExCreateHandle(HandleTable, &NewEntry);
+    Handle = ObpInsertHandleEntry(HandleTable, &NewEntry, ObjectHeader);
 
     /* Make sure we got a handle */
     if (Handle)
     {
-        ObpChargeHandleCachedReferences(HandleTable, Handle, ObjectHeader);
-
         /* Check if this was a kernel handle */
         if (KernelHandle) Handle = ObMarkHandleAsKernelHandle(Handle);
 
@@ -1670,8 +1670,9 @@ ObpCreateUnnamedHandle(IN PVOID Object,
 
     /* Detach and fail */
     if (AttachedToProcess) KeUnstackDetachProcess(&ApcState);
-    ObpEndHandleCallbacks(&CallbackState, STATUS_INSUFFICIENT_RESOURCES, 0);
-    return STATUS_INSUFFICIENT_RESOURCES;
+    Status = ((PHANDLE_TABLE)HandleTable)->Rundown ? STATUS_PROCESS_IS_TERMINATING : STATUS_INSUFFICIENT_RESOURCES;
+    ObpEndHandleCallbacks(&CallbackState, Status, 0);
+    return Status;
 }
 
 /*++
@@ -1857,13 +1858,11 @@ ObpCreateHandle(IN OB_OPEN_REASON OpenReason,
             "%s - Handle Properties: [%p-%lx-%lx]\n",
             __FUNCTION__,
             NewEntry.Object, NewEntry.ObAttributes & 3, NewEntry.GrantedAccess);
-    Handle = ExCreateHandle(HandleTable, &NewEntry);
+    Handle = ObpInsertHandleEntry(HandleTable, &NewEntry, ObjectHeader);
 
     /* Make sure we got a handle */
     if (Handle)
     {
-        ObpChargeHandleCachedReferences(HandleTable, Handle, ObjectHeader);
-
         /* Check if this was a kernel handle */
         if (KernelHandle) Handle = ObMarkHandleAsKernelHandle(Handle);
 
@@ -1940,8 +1939,9 @@ ObpCreateHandle(IN OB_OPEN_REASON OpenReason,
 
     /* Detach if necessary and fail */
     if (AttachedToProcess) KeUnstackDetachProcess(&ApcState);
-    ObpEndHandleCallbacks(&CallbackState, STATUS_INSUFFICIENT_RESOURCES, 0);
-    return STATUS_INSUFFICIENT_RESOURCES;
+    Status = ((PHANDLE_TABLE)HandleTable)->Rundown ? STATUS_PROCESS_IS_TERMINATING : STATUS_INSUFFICIENT_RESOURCES;
+    ObpEndHandleCallbacks(&CallbackState, Status, 0);
+    return Status;
 }
 
 /*++
@@ -2164,6 +2164,9 @@ ObpCloseHandleCallback(IN PHANDLE_TABLE_ENTRY HandleTableEntry,
 {
     POBP_CLOSE_HANDLE_CONTEXT CloseContext = (POBP_CLOSE_HANDLE_CONTEXT)Context;
 
+    /* The sweep locked this entry, so it cannot be one still waiting for its object */
+    ASSERT(HandleTableEntry->Object != EXHANDLE_TABLE_ENTRY_RESERVED);
+
     /* Simply decrement the handle count */
     ObpCloseHandleTableEntry(CloseContext->HandleTable,
                              HandleTableEntry,
@@ -2365,6 +2368,10 @@ ObClearProcessHandleTable(IN PEPROCESS Process)
     /* Enter a critical region */
     KeEnterCriticalRegion();
 
+    /* Teardown has begun: refuse further handle allocation so a thread still
+       exiting cannot insert an entry behind the sweep */
+    ExSetHandleTableRundown(HandleTable);
+
     /* Fill out the context */
     Context.AccessMode = UserMode;
     Context.HandleTable = HandleTable;
@@ -2537,6 +2544,9 @@ ObKillProcess(IN PEPROCESS Process)
     /* Get the object table */
     HandleTable = Process->ObjectTable;
     if (!HandleTable) return;
+
+    /* Refuse further handle allocation before the final sweep */
+    ExSetHandleTableRundown(HandleTable);
 
     /* Disable hard errors while we close handles */
     HardErrors = IoSetThreadHardErrorMode(FALSE);
@@ -2932,7 +2942,7 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
     }
 
     /* Now create the handle */
-    NewHandle = ExCreateHandle(HandleTable, &NewHandleEntry);
+    NewHandle = ObpInsertHandleEntry(HandleTable, &NewHandleEntry, ObjectHeader);
     if (!NewHandle)
     {
         /* Undo the increment */
@@ -2942,11 +2952,7 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
 
         /* Deference the object and set failure status */
         ObDereferenceObject(SourceObject);
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-    }
-    else
-    {
-        ObpChargeHandleCachedReferences(HandleTable, NewHandle, ObjectHeader);
+        Status = HandleTable->Rundown ? STATUS_PROCESS_IS_TERMINATING : STATUS_INSUFFICIENT_RESOURCES;
     }
 
 Exit:

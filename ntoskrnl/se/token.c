@@ -1430,6 +1430,10 @@ SepCreateSubProcessTokenSd(
  * @param[in] SessionId
  * Session ID for the token to be assigned.
  *
+ * @param[in] InheritFromParent
+ * TRUE when the token is derived for a child process from its parent (a uiAccess grant does not
+ * spread), FALSE when an explicit token is assigned at creation (the broker launch keeps it).
+ *
  * @return
  * Returns STATUS_SUCCESS if token subtracting and duplication have completed successfully.
  * A failure NTSTATUS code is returned otherwise.
@@ -1440,7 +1444,8 @@ SeSubProcessToken(
     _In_ PTOKEN ParentToken,
     _Out_ PTOKEN *Token,
     _In_ BOOLEAN InUse,
-    _In_ ULONG SessionId)
+    _In_ ULONG SessionId,
+    _In_ BOOLEAN InheritFromParent)
 {
     PTOKEN NewToken;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -1483,6 +1488,33 @@ SeSubProcessToken(
                                                   GROUP_SECURITY_INFORMATION |
                                                   DACL_SECURITY_INFORMATION,
                                                   &SecurityDescriptor);
+            if (!NT_SUCCESS(Status))
+                ObDereferenceObject(NewToken);
+        }
+        if (NT_SUCCESS(Status))
+        {
+            /* Only a child inheriting its parent's token loses a uiAccess grant; the broker's
+             * explicit-token launch keeps it. */
+            if (InheritFromParent && (NewToken->TokenFlags & TOKEN_UIACCESS))
+            {
+                NewToken->TokenFlags &= ~TOKEN_UIACCESS;
+                if ((NewToken->TokenFlags & TOKEN_LUA) &&
+                    NewToken->IntegrityLevelIndex != 0 &&
+                    NewToken->IntegrityLevelIndex < NewToken->UserAndGroupCount &&
+                    SepGetTokenIntegrityRid(NewToken) > SECURITY_MANDATORY_MEDIUM_RID)
+                {
+                    PSID_AND_ATTRIBUTES Integrity = &NewToken->UserAndGroups[NewToken->IntegrityLevelIndex];
+
+                    RtlCopySid(RtlLengthSid(Integrity->Sid), Integrity->Sid, SeMediumMandatorySid);
+                }
+            }
+        }
+        if (NT_SUCCESS(Status))
+        {
+            /* The derive builds the descriptor without a SACL; label the token at its IL. */
+            Status = SeSetObjectMandatoryLabel(NewToken,
+                                               SepGetTokenIntegrityRid(NewToken),
+                                               SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
             if (!NT_SUCCESS(Status))
                 ObDereferenceObject(NewToken);
         }
@@ -2876,6 +2908,26 @@ SepMandatorySidFromRid(
     }
 }
 
+/* Any level up to System has a label SID: the five well-known levels keep their static
+ * SIDs, anything else in range (0x2010 medium plus, for one) is built into the caller's
+ * buffer, which must hold a SID header plus one subauthority */
+PSID
+NTAPI
+SepMandatorySidFromRidBuffered(
+    _In_ ULONG Rid,
+    _Out_ PSID Buffer)
+{
+    PSID Sid = SepMandatorySidFromRid(Rid);
+
+    if (Sid != NULL)
+        return Sid;
+    if (Rid > SECURITY_MANDATORY_SYSTEM_RID)
+        return NULL;
+    RtlInitializeSid(Buffer, &SeMandatoryLabelAuthority, 1);
+    *RtlSubAuthoritySid(Buffer, 0) = Rid;
+    return Buffer;
+}
+
 NTSTATUS
 NTAPI
 SeSetObjectMandatoryLabel(
@@ -2884,6 +2936,7 @@ SeSetObjectMandatoryLabel(
     _In_ ULONG Policy)
 {
     UCHAR AclBuffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    UCHAR LabelSidBuffer[FIELD_OFFSET(SID, SubAuthority) + sizeof(ULONG)];
     PACL Acl = (PACL)AclBuffer;
     SECURITY_DESCRIPTOR Sd;
     PSID Sid;
@@ -2891,7 +2944,7 @@ SeSetObjectMandatoryLabel(
 
     PAGED_CODE();
 
-    Sid = SepMandatorySidFromRid(Rid);
+    Sid = SepMandatorySidFromRidBuffered(Rid, (PSID)LabelSidBuffer);
     if (!Sid) return STATUS_INVALID_PARAMETER;
 
     Status = RtlCreateAcl(Acl, sizeof(AclBuffer), ACL_REVISION);

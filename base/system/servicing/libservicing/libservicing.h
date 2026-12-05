@@ -43,6 +43,9 @@ extern "C" {
 #define LN_E_BAD_SIGNATURE      (LN_E_BASE + 14)  /* manifest.sig does not verify with the pinned key */
 #define LN_E_NO_BOOT_APPLIER    (LN_E_BASE + 15)  /* a reboot is required but the boot updater is not installed */
 #define LN_E_INSECURE_TARGET    (LN_E_BASE + 13)  /* servicing tree owner/DACL is not SYSTEM + Administrators only */
+#define LN_E_PACKAGE_INVALID    (LN_E_BASE + 16)  /* standalone package .exe: trailer, table or an entry is damaged */
+#define LN_E_NOT_APPLICABLE     (LN_E_BASE + 17)  /* a package it requires is not installed */
+#define LN_E_SUPERSEDED         (LN_E_BASE + 18)  /* an installed package supersedes it */
 #define LN_SHA256_HEX_LEN   64
 #define LN_MAX_ITEMS        4096
 
@@ -126,7 +129,7 @@ typedef struct _LN_TARGET
 {
     LN_TARGET_MODE mode;
     WCHAR root[MAX_PATH];         /* ends with a backslash */
-    WCHAR servicing[MAX_PATH];    /* <root>LiberNT\Servicing */
+    WCHAR servicing[MAX_PATH];    /* <root>Orosi\Servicing */
     char identity[65];            /* machineId: a GUID kept in target-id, stable per target */
 } LN_TARGET;
 
@@ -134,23 +137,72 @@ typedef struct _LN_TARGET
 DWORD LnTargetOpen(LN_TARGET *t, LN_TARGET_MODE mode, const WCHAR *imageRoot, BOOL create);
 WCHAR *LnTargetPath(const LN_TARGET *t, const WCHAR *relInServicing);       /* free() */
 WCHAR *LnTargetFile(const LN_TARGET *t, const WCHAR *relInRoot);            /* free() */
-/* Stage 1 white list: DLL/EXE of user components outside the critical processes and the boot path,
- * and .sys drivers under System32\drivers with a declared Start of 2 (auto) to 4. driverStart is -1
- * for anything that is not a driver. The kernel, the HAL and boot-start/system-start drivers are refused. */
+/* White list: any file under Windows\, Program Files and Program Files (x86) (the signed manifest vouches
+ * for the content), except the hives and their logs, System32\boot, the servicing tree, the loader files,
+ * autochk, the boot applier, and the boot path (kernel, HAL, critical processes: class "boot" route or
+ * nothing). .sys only under System32\drivers with a declared Start of 2 (auto) to 4; driverStart is -1 for
+ * anything that is not a driver. Boot-start/system-start drivers are refused here (boot-class route). */
 BOOL LnTargetItemAllowed(const WCHAR *relInRoot, int driverStart);
 BOOL LnTargetPathAllowed(const WCHAR *relInRoot);                          /* LnTargetItemAllowed(rel, -1) */
+/* Boot-class route (owner directive 2026-11-08, stage-1 condition 5 lifted): the kernel, HAL, bootvid, kdcom,
+ * ntdll, win32k*, the critical processes and drivers (driverStart 0..4, REQUIRED for a .sys) may be replaced,
+ * but only by items that declare "class":"boot" in the signed manifest. The hives, System32\boot, LiberNT\
+ * and the loader files stay refused. Group: 1 = kernel trio + kdcom, 2 = drivers, 3 = ntdll, win32k* and the
+ * critical processes; 0 = not a boot-class target. */
+BOOL LnTargetBootItemAllowed(const WCHAR *relInRoot, int driverStart);
+int LnTargetBootGroup(const WCHAR *relInRoot);
+/* TRUE when a load-option string names a *.old file for /KERNEL=, /HAL= or /BOOTVID= (the previous kernel set). */
+BOOL LnOptionsUseOldTrio(const WCHAR *options);
+/* SizeOfImage / CheckSum / TimeDateStamp from the PE headers in the first bytes of a file; FALSE if it is not a PE. */
+BOOL LnPeIdentity(const BYTE *data, size_t len, DWORD *sizeOfImage, DWORD *checkSum, DWORD *timeDateStamp);
+/* Clears pending\bootstate (CLEAR) if present; the error is returned (B2 review M2). */
+DWORD LnBootStateClear(const LN_TARGET *t);
+/* Read-only check of freeldr.ini against a kernel-trio swap (review N2). The package targets must be exactly the
+ * default entry's effective /KERNEL, /HAL and /BOOTVID files (defaults ntoskrnl.exe, hal.dll, bootvid.dll, also
+ * taken from Kernel=/Hal= keys), and another entry of [Operating Systems] must load the same three files with
+ * the extension replaced by .old, because that is where the updater keeps the previous set. FALSE with a short
+ * reason otherwise. */
+BOOL LnFreeldrFallbackMatches(const char *ini, size_t len, const WCHAR *const *targets, size_t n,
+                              char *why, size_t whyCch);
+/* Same fallback-entry check without a package trio (a driver swap keeps the kernel set): TRUE when the default
+ * entry has a fallback entry loading its <stem>.old kernel, HAL and bootvid, whose file names go to old[]. */
+BOOL LnFreeldrFallbackPresent(const char *ini, size_t len, char old[3][80], char *why, size_t whyCch);
 /* Parents must not be reparse points, and the real path must equal the lexical one (8.3, junctions). */
 DWORD LnTargetValidateReal(const LN_TARGET *t, const WCHAR *relInRoot);
 
 /* ---- manifest.c -------------------------------------------------------- */
+/* Optional trusted-image-list authorization of an item; the values match sdk/lib/til */
+#define LN_TRUST_ROLE_AUTO_ELEVATE      0x1
+#define LN_TRUST_ROLE_UI_ACCESS         0x2
+#define LN_TRUST_ROLE_COM_AUTO_APPROVE  0x4
+#define LN_TRUST_ARGS_NONE              0
+#define LN_TRUST_ARGS_ANY               1
+#define LN_TRUST_ARGS_LISTED            2
+
+typedef struct _LN_TRUST
+{
+    char component[65];           /* "" when the item carries no trust field */
+    DWORD roles;                  /* LN_TRUST_ROLE_* */
+    DWORD argumentRule;           /* LN_TRUST_ARGS_* */
+    WCHAR *arguments;             /* double-NUL list, for "listed" */
+    WCHAR *audit;                 /* component audit reference; required for "any" */
+    WCHAR *clsids;                /* double-NUL list; required for comAutoApprove */
+} LN_TRUST;
+
 typedef struct _LN_ITEM
 {
     WCHAR *path;                  /* inside payload\  (NULL for delete) */
     WCHAR *target;                /* inside the target root */
-    int driverStart;              /* Start value declared for a .sys (2..4), -1 otherwise */
+    int driverStart;              /* Start value declared for a .sys (2..4; 0..4 for a boot-class item), -1 otherwise */
+    BOOL bootClass;               /* "class":"boot": swapped in by the boot applier, never applied inline */
     char sha256[65];              /* of the new content ("" for delete) */
     BOOL isDelete;
+    LN_TRUST trust;
 } LN_ITEM;
+
+/* "applicability" (optional): requires ["id>=ver" | "id"], supersedes ["id" | "id<=ver"] */
+typedef struct _LN_REQUIRES { char packageId[65]; char minVersion[65]; } LN_REQUIRES;
+typedef struct _LN_SUPERSEDES { char packageId[65]; char maxVersion[65]; } LN_SUPERSEDES;
 
 typedef struct _LN_MANIFEST
 {
@@ -160,6 +212,10 @@ typedef struct _LN_MANIFEST
     char architecture[16];
     char baseVersion[32];         /* optional, copied into plan.target.base (default "0") */
     char certificateSha256[65];
+    LN_REQUIRES *requires;        /* applicability.requires */
+    size_t requiresCount;
+    LN_SUPERSEDES *supersedes;    /* applicability.supersedes */
+    size_t supersedesCount;
     LN_ITEM *items;
     size_t itemCount;
     char manifestSha256[65];      /* of manifest.json bytes */
@@ -178,8 +234,12 @@ DWORD LnPinnedCertSha256(const LN_TARGET *t, char hash[65]);
  * pinnedCerPath: the trusted development certificate (the target's trust\ directory). */
 DWORD LnServicingVerifyPackage(const WCHAR *pkgDir, const WCHAR *pinnedCerPath, LN_MANIFEST *out);
 /* Same checks over the copy held in the store (manifest, catalog, signature, objects). */
-/* Same checks over the copy held in the store (manifest, catalog, signature, objects). */
 DWORD LnServicingVerifyStored(const LN_TARGET *t, const char *packageId, const char *version, LN_MANIFEST *out);
+/* Same stored-package verification, additionally pinning the exact certificate
+ * bytes read by VerifyCommon to an expected SHA-256 value. */
+DWORD LnServicingVerifyStoredPinned(const LN_TARGET *t, const char *packageId,
+                                    const char *version, const char *expectedCertSha256,
+                                    LN_MANIFEST *out);
 
 /* The root-of-trust check alone (manifest.sig over the given manifest bytes against
  * the pinned certificate), without the payload pass: a downloader can refuse an
@@ -229,13 +289,22 @@ DWORD LnStoreRemovePackage(const LN_TARGET *t, const char *packageId, const char
 DWORD LnStoreList(const LN_TARGET *t, char (**ids)[130], size_t *count);   /* "id\\version", free(*ids) */
 
 /* ---- servicing.c: add / apply / rollback ------------------------------- */
-/* TRUE when a raw BootExecute value (REG_SZ or REG_MULTI_SZ) lists the LiberNT boot
+/* TRUE when a raw BootExecute value (REG_SZ or REG_MULTI_SZ) lists the Orosi boot
  * applier. `bytes` is the buffer size in bytes. Each entry is matched by its first
  * token (up to a space), with any path and a trailing ".exe" stripped,
  * case-insensitively. The buffer must contain a L'\0' within `bytes` (or be zeroed
  * past the data): the walk advances with wcslen over each entry. */
 BOOL LnBootExecuteListed(const WCHAR *multiSz, size_t bytes);
 DWORD LnServicingAddPackage(const LN_TARGET *t, const WCHAR *pkgDir, char txId[65]);
+/* ---- package.c: standalone package .exe (LNPK, lnpk.h) and applicability ------------------------------ */
+/* The container is checked (trailer, table, entry hashes), extracted into inbox\ under the servicing tree and
+ * handed to LnServicingAddPackage; the inbox copy is removed whatever happens. The stub is never trusted. */
+DWORD LnServicingAddPackageExe(const LN_TARGET *t, const WCHAR *exePath, char txId[65]);
+DWORD LnPackageExeInspect(const WCHAR *exePath, char **manifestJson, size_t *len);   /* free(); table-hash checked */
+/* requires: each named package installed (applied, confirmed or waiting for its boot) at or above the version;
+ * supersedes: no installed package may list this one. why[] gets the reason on failure. */
+DWORD LnPackageCheckApplicability(const LN_TARGET *t, const LN_MANIFEST *m, char why[200]);
+int LnVersionCompare(const char *a, const char *b);                        /* dotted numeric, then text */
 /* Applies a package that is already in the store. Idempotent: the same request resumes or returns. */
 DWORD LnServicingApplyPackage(const LN_TARGET *t, const char *packageId, const char *version,
                               BOOL *rebootRequired, char txId[65]);
@@ -243,6 +312,10 @@ DWORD LnServicingRollback(const LN_TARGET *t, const char *packageId, const char 
 DWORD LnServicingRemovePackage(const LN_TARGET *t, const char *packageId, const char *version);
 /* Re-checks every final hash and, only then, writes confirmed / healthConfirmed. */
 DWORD LnServicingConfirmHealth(const LN_TARGET *t, const char *packageId, const char *version);
+/* Service-boundary variants consume one already-verified in-memory manifest. */
+DWORD LnServicingRollbackVerified(const LN_TARGET *t, const LN_MANIFEST *verified, char txId[65]);
+DWORD LnServicingRemovePackageVerified(const LN_TARGET *t, const LN_MANIFEST *verified);
+DWORD LnServicingConfirmHealthVerified(const LN_TARGET *t, const LN_MANIFEST *verified);
 DWORD LnServicingExportLog(const LN_TARGET *t, const WCHAR *destDir);
 
 /* ---- fetch.c: HTTP download for add-package --from ---------------------- */

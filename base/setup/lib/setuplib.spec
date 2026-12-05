@@ -65,6 +65,7 @@
 @ stdcall InitDestinationPaths(ptr wstr ptr)
 @ stdcall InitializeSetup(ptr ptr ptr ptr)
 @ stdcall InitSystemPartition(ptr ptr ptr ptr ptr)
+@ stdcall FindInstalledSystemPartition(ptr)
 @ stdcall UpdateRegistry(ptr long ptr long wstr ptr ptr)
 @ stdcall MountTargetRegistry(ptr)
 @ stdcall UnmountTargetRegistry()
@@ -81,3 +82,4 @@
 
 ;; bootsup
 @ stdcall InstallBootManagerAndBootEntries(long ptr ptr ptr ptr)
+@ stdcall InstallSystemBootFiles(ptr ptr wstr wstr wstr ptr ptr)

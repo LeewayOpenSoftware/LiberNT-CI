@@ -434,6 +434,7 @@ typedef struct _NTFS_CHECK_CONTEXT
     BOOLEAN Verbose;
     ULONG Reported;
     ULONG RelinkDiagnosed;
+    ULONG Suppressed;
 } NTFS_CHECK_CONTEXT, *PNTFS_CHECK_CONTEXT;
 
 /* Relink diagnostics come after every per-problem line, so the cap of 32
@@ -464,6 +465,45 @@ static const PCSTR NtfsShapeInvariantNames[] =
     "index block in use but unreachable"
 };
 #define NTFS_RELINK_DIAGNOSTICS_VERBOSE 4000
+
+/*
+ * What /f did, and what it could not do, is always printed. Only the
+ * detection messages are capped when the output is not verbose.
+ */
+static
+BOOLEAN
+NtfsIsRepairOutcome(
+    IN NtfsCheckEvent Event)
+{
+    switch (Event)
+    {
+        case NtfsCheckLostClusters:
+        case NtfsCheckLostClustersFreed:
+        case NtfsCheckUsedClustersClaimed:
+        case NtfsCheckIndexEntryFixed:
+        case NtfsCheckIndexEntryRemoved:
+        case NtfsCheckRecordFreed:
+        case NtfsCheckRecordBitmapFixed:
+        case NtfsCheckNameRelinked:
+        case NtfsCheckCrossLinkResolved:
+        case NtfsCheckLostAndFound:
+        case NtfsCheckFileRecovered:
+        case NtfsCheckAttributeListFixed:
+        case NtfsCheckDataAttributeInserted:
+        case NtfsCheckLostNameRemoved:
+        case NtfsCheckAttributeListRemoved:
+        case NtfsCheckIndexEntryNotRemoved:
+        case NtfsCheckClusterRangeNotRepaired:
+        case NtfsCheckBitmapRepairDeferred:
+        case NtfsCheckMftBitmapNotWritten:
+        case NtfsCheckRecordKept:
+        case NtfsCheckAttributeListRebuilt:
+        case NtfsCheckIndexReset:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
 
 static
 VOID
@@ -524,9 +564,13 @@ NtfsCheckReport(
     }
 
     if (Event != NtfsCheckLostClusters && Event != NtfsCheckRepairsBlocked &&
-        !Check->Verbose && Check->Reported >= 32)
+        !NtfsIsRepairOutcome(Event) && !Check->Verbose && Check->Reported >= 32)
+    {
+        Check->Suppressed++;
         return;
-    Check->Reported++;
+    }
+    if (!NtfsIsRepairOutcome(Event))
+        Check->Reported++;
 
     switch (Event)
     {
@@ -755,6 +799,18 @@ NtfsCheckReport(
                              "the records it frees stay marked in use.\n",
                              Argument2, (ULONG)Argument1);
             break;
+        case NtfsCheckBitmapRepairDeferred:
+            NtfsFormatReport(Check->Callback,
+                             "The volume bitmap was not corrected (%I64u cluster range(s)) because %I64u other "
+                             "problem(s) remain that make the cluster use uncertain.\n",
+                             Argument2, Argument1);
+            break;
+        case NtfsCheckClusterRangeNotRepaired:
+            NtfsFormatReport(Check->Callback,
+                             "Could not correct the volume bitmap for %lu clusters at %I64X as one range "
+                             "(status 0x%08lx).\n",
+                             (ULONG)Argument2, Argument1, (ULONG)(Argument2 >> 32));
+            break;
     }
 }
 
@@ -822,6 +878,7 @@ NtfsChkdsk(
     BOOLEAN Locked = FALSE;
     BOOLEAN KeptMounted = FALSE;
     ULONG CheckWrites = 0;
+    BOOLEAN Repaired;
     BOOLEAN Dirty;
     NTSTATUS Status;
 
@@ -925,13 +982,23 @@ NtfsChkdsk(
         if (!KeptMounted && NT_SUCCESS(Status) && Dirty && Result.Errors == 0)
         {
             if (NT_SUCCESS(DismountStatus))
+            {
                 (void)NtfsVolumeSetFlags(Volume, 0, VOL_DIRTY | VOL_FULL_CHKDSK | VOL_ONLINE_SCAN);
+                NtfsVerdictReport(Callback, "The volume was marked clean.\n");
+            }
             else
                 NtfsVerdictReport(Callback,
                     "The volume could not be dismounted after the check (status 0x%08lx); the dirty flag was left set and it will be checked again next boot.\n",
                     DismountStatus);
         }
         NtfsCheckControl(Handle, FSCTL_UNLOCK_VOLUME, NULL, 0);
+    }
+    else if (NT_SUCCESS(Status) && Dirty)
+    {
+        /* Only a locked, error-free volume may be marked clean. */
+        NtfsVerdictReport(Callback,
+                          FixErrors ? "The volume could not be locked, so it stays marked dirty.\n"
+                                    : "The volume stays marked dirty.\n");
     }
 
     if (Volume)
@@ -944,6 +1011,12 @@ NtfsChkdsk(
         return FALSE;
     }
 
+    if (Check.Suppressed)
+    {
+        NtfsFormatReport(Callback,
+                         "%lu more problem report(s) were not listed; run the check verbose to list them all.\n",
+                         Check.Suppressed);
+    }
     NtfsFormatReport(Callback, "%I64u file records processed.\n", Result.FileRecords);
     NtfsFormatReport(Callback, "%I64u index entries processed in %I64u directories.\n",
                      Result.IndexEntries, Result.Directories);
@@ -951,6 +1024,10 @@ NtfsChkdsk(
         NtfsFormatReport(Callback, "%I64u clusters in use were marked allocated.\n", Result.ClaimedClusters);
     if (Result.FreedClusters)
         NtfsFormatReport(Callback, "%I64u clusters were returned to free space.\n", Result.FreedClusters);
+    Repaired = Result.FreedClusters || Result.ClaimedClusters || Result.FixedIndexEntries ||
+               Result.RemovedIndexEntries || Result.RelinkedNames || Result.FreedRecords ||
+               Result.ResolvedCrossLinks || Result.RecoveredFiles || Result.RepairedAttributeLists ||
+               Result.RemovedNames || Result.FixedRecordBitmapBits;
     if (Result.Errors)
     {
         NtfsVerdictReport(Callback, "Problems were found on the volume (%I64u left of %I64u found).\n",
@@ -971,7 +1048,9 @@ NtfsChkdsk(
         return TRUE;
     }
 
-    NtfsVerdictReport(Callback, "No problems were found on the volume.\n");
+    NtfsVerdictReport(Callback,
+                      Repaired ? "Problems were found on the volume and corrected.\n"
+                               : "No problems were found on the volume.\n");
     /* A check that wrote went around the mounted file system, which was then
      * dismounted: only a restart drops what was opened on it before. A check
      * that wrote nothing left the instance mounted and nothing is stale. */

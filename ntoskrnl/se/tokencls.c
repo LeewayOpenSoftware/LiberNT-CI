@@ -177,13 +177,13 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     /* TokenAccessInformation */
     IQS_NONE,
     /* TokenVirtualizationAllowed */
-    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_SET),
     /* TokenVirtualizationEnabled */
-    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_SET),
     /* TokenIntegrityLevel */
     IQS_SAME(TOKEN_MANDATORY_LABEL, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE | ICIF_SET | ICIF_SET_SIZE_VARIABLE),
     /* TokenUIAccess */
-    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_SET),
     /* TokenMandatoryPolicy */
     IQS_SAME(TOKEN_MANDATORY_POLICY, ULONG, ICIF_QUERY | ICIF_SET),
     /* TokenLogonSid */
@@ -232,6 +232,69 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
 };
 
 /* PRIVATE FUNCTIONS **********************************************************/
+
+/* The logon authority records whether it judged a logon elevated by what it holds;
+   TokenElevation reports it next to the administrator-class groups. Set-only, TCB
+   privilege of the caller, never on the filtered half of a pair. */
+static
+NTSTATUS
+SepSetElevatedLogonMark(
+    _In_ HANDLE TokenHandle,
+    _In_reads_bytes_(Length) PVOID Information,
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PTOKEN Token;
+    ULONG Mark = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Length != sizeof(ULONG))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            ProbeForRead(Information, sizeof(ULONG), sizeof(ULONG));
+        Mark = *(PULONG)Information;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+        return STATUS_PRIVILEGE_NOT_HELD;
+
+    Status = ObReferenceObjectByHandle(TokenHandle,
+                                       TOKEN_ADJUST_DEFAULT,
+                                       SeTokenObjectType,
+                                       PreviousMode,
+                                       (PVOID*)&Token,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    SepAcquireTokenLockExclusive(Token);
+    if (Token->TokenFlags & TOKEN_LUA)
+    {
+        /* the filtered half of a pair answers 0 whatever it is told */
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        if (Mark)
+            Token->TokenFlags |= TOKEN_ELEVATED_LOGON;
+        else
+            Token->TokenFlags &= ~TOKEN_ELEVATED_LOGON;
+        ExAllocateLocallyUniqueId(&Token->ModifiedId);
+    }
+    SepReleaseTokenLock(Token);
+    ObDereferenceObject(Token);
+    return Status;
+}
 
 /**
  * @brief
@@ -715,6 +778,40 @@ SeQueryInformationToken(
             gap->AuthenticationId = Token->AuthenticationId;
 
             *TokenInformation = gap;
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
+        case TokenVirtualizationAllowed:
+        {
+            PULONG VirtFlag;
+
+            DPRINT("SeQueryInformationToken(TokenVirtualizationAllowed)\n");
+            VirtFlag = ExAllocatePoolWithTag(PagedPool, sizeof(ULONG), TAG_SE);
+            if (VirtFlag == NULL)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            *VirtFlag = (Token->TokenFlags & TOKEN_VIRTUALIZE_ALLOWED) ? 1 : 0;
+            *TokenInformation = VirtFlag;
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
+        case TokenVirtualizationEnabled:
+        {
+            PULONG VirtFlag;
+
+            DPRINT("SeQueryInformationToken(TokenVirtualizationEnabled)\n");
+            VirtFlag = ExAllocatePoolWithTag(PagedPool, sizeof(ULONG), TAG_SE);
+            if (VirtFlag == NULL)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            *VirtFlag = (Token->TokenFlags & TOKEN_VIRTUALIZE_ENABLED) ? 1 : 0;
+            *TokenInformation = VirtFlag;
             Status = STATUS_SUCCESS;
             break;
         }
@@ -1647,7 +1744,14 @@ NtQueryInformationToken(
                             Value = TokenElevationTypeDefault;
                         break;
                     case TokenElevation:
-                        Value = (Token->TokenFlags & TOKEN_LUA) ? 0 : SeTokenIsAdmin(Token);
+                        /* 0 for the filtered half of a pair; otherwise an administrator-class
+                           group elevates always, and the LSA marks the logons it judged elevated
+                           by a privilege, per logon type and policy, as Windows answers */
+                        if (Token->TokenFlags & TOKEN_LUA)
+                            Value = 0;
+                        else
+                            Value = SepTokenHasAdminClassGroup(Token) ||
+                                    !!(Token->TokenFlags & TOKEN_ELEVATED_LOGON);
                         break;
                     case TokenVirtualizationAllowed:
                         Value = !!(Token->TokenFlags & TOKEN_VIRTUALIZE_ALLOWED);
@@ -1965,6 +2069,10 @@ NtSetInformationToken(
 
     PreviousMode = ExGetPreviousMode();
 
+    /* the logon authority's verdict lives outside the public class range */
+    if (TokenInformationClass == TokenOrosiElevatedLogon)
+        return SepSetElevatedLogonMark(TokenHandle, TokenInformation, TokenInformationLength, PreviousMode);
+
     Status = DefaultSetInfoBufferCheck(TokenInformationClass,
                                        SeTokenInformationClass,
                                        RTL_NUMBER_OF(SeTokenInformationClass),
@@ -1983,6 +2091,8 @@ NtSetInformationToken(
         NeededAccess |= TOKEN_ADJUST_SESSIONID;
     }
 
+    /* the current-token pseudo-handle is not accepted here: Win11 answers
+     * STATUS_INVALID_HANDLE for a set through it (measured on Windows 11) */
     Status = ObReferenceObjectByHandle(TokenHandle,
                                        NeededAccess,
                                        SeTokenObjectType,
@@ -2598,7 +2708,7 @@ NtSetInformationToken(
             {
                 TOKEN_MANDATORY_LABEL CapturedLabel;
                 PSID_AND_ATTRIBUTES Integrity;
-                PSID NewSid = NULL, CapturedSid;
+                PSID CapturedSid;
                 ULONG NewRid = 0, OldRid;
                 BOOLEAN HasTcbPrivilege;
 
@@ -2635,17 +2745,9 @@ NtSetInformationToken(
                 NewRid = *RtlSubAuthoritySid(CapturedSid, 0);
                 SepReleaseSid(CapturedSid, PreviousMode, FALSE);
 
-                switch (NewRid)
-                {
-                    case SECURITY_MANDATORY_UNTRUSTED_RID: NewSid = SeUntrustedMandatorySid; break;
-                    case SECURITY_MANDATORY_LOW_RID: NewSid = SeLowMandatorySid; break;
-                    case SECURITY_MANDATORY_MEDIUM_RID: NewSid = SeMediumMandatorySid; break;
-                    case SECURITY_MANDATORY_HIGH_RID: NewSid = SeHighMandatorySid; break;
-                    case SECURITY_MANDATORY_SYSTEM_RID: NewSid = SeSystemMandatorySid; break;
-                    default: break;
-                }
-
-                if (NewSid == NULL)
+                /* Windows accepts any level under the mandatory authority, not only the named
+                 * five - 0x2010 (medium plus) is how a uiAccess grant steps a standard user */
+                if (NewRid > SECURITY_MANDATORY_SYSTEM_RID)
                 {
                     Status = STATUS_INVALID_PARAMETER;
                     break;
@@ -2669,7 +2771,8 @@ NtSetInformationToken(
                     break;
                 }
 
-                RtlCopySid(RtlLengthSid(Integrity->Sid), Integrity->Sid, NewSid);
+                /* The integrity SID keeps its shape; only the RID changes */
+                *RtlSubAuthoritySid(Integrity->Sid, 0) = NewRid;
                 ExAllocateLocallyUniqueId(&Token->ModifiedId);
                 SepReleaseTokenLock(Token);
                 SeSetObjectMandatoryLabel(Token,
@@ -2708,6 +2811,103 @@ NtSetInformationToken(
 
                 SepAcquireTokenLockExclusive(Token);
                 Token->MandatoryPolicy = Policy;
+                ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                SepReleaseTokenLock(Token);
+                break;
+            }
+            case TokenUIAccess:
+            {
+                ULONG Value;
+
+                _SEH2_TRY
+                {
+                    Value = *(PULONG)TokenInformation;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    break;
+                }
+
+                SepAcquireTokenLockExclusive(Token);
+                if (Value)
+                    Token->TokenFlags |= TOKEN_UIACCESS;
+                else
+                    Token->TokenFlags &= ~TOKEN_UIACCESS;
+                ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                SepReleaseTokenLock(Token);
+                break;
+            }
+            case TokenVirtualizationAllowed:
+            {
+                ULONG Value;
+
+                _SEH2_TRY
+                {
+                    Value = *(PULONG)TokenInformation;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                /* Only a TCB holder (LSA at logon) decides that a token may be virtualized */
+                if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    break;
+                }
+
+                SepAcquireTokenLockExclusive(Token);
+                if (Value)
+                {
+                    Token->TokenFlags |= TOKEN_VIRTUALIZE_ALLOWED;
+                }
+                else
+                {
+                    /* a token that may no longer be virtualized is not virtualized */
+                    Token->TokenFlags &= ~(TOKEN_VIRTUALIZE_ALLOWED | TOKEN_VIRTUALIZE_ENABLED);
+                }
+                ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                SepReleaseTokenLock(Token);
+                break;
+            }
+            case TokenVirtualizationEnabled:
+            {
+                ULONG Value;
+
+                _SEH2_TRY
+                {
+                    Value = *(PULONG)TokenInformation;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                SepAcquireTokenLockExclusive(Token);
+                /* a token that may not be virtualized: Win11 accepts the call and
+                 * leaves the flag clear (measured: success, reads back 0) */
+                if (Value && !(Token->TokenFlags & TOKEN_VIRTUALIZE_ALLOWED))
+                {
+                    SepReleaseTokenLock(Token);
+                    break;
+                }
+                if (Value)
+                    Token->TokenFlags |= TOKEN_VIRTUALIZE_ENABLED;
+                else
+                    Token->TokenFlags &= ~TOKEN_VIRTUALIZE_ENABLED;
                 ExAllocateLocallyUniqueId(&Token->ModifiedId);
                 SepReleaseTokenLock(Token);
                 break;

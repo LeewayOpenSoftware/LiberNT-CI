@@ -36,6 +36,8 @@ typedef struct
 typedef BOOL (WINAPI * LPFNOFN) (OPENFILENAMEW *);
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
+
+#include "shutdown.h"
 static INT_PTR CALLBACK RunDlgProc(HWND, UINT, WPARAM, LPARAM);
 static void FillList(HWND, LPWSTR, UINT, BOOL);
 
@@ -499,6 +501,7 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
         case WM_INITDIALOG:
             prfdp = (RUNFILEDLGPARAMS *)lParam;
             SetWindowLongPtrW(hwnd, DWLP_USER, (LONG_PTR)prfdp);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
 
             if (prfdp->lpstrTitle)
                 SetWindowTextW(hwnd, prfdp->lpstrTitle);
@@ -562,6 +565,8 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                     DWORD cchExpand;
                     SHELLEXECUTEINFOW sei = { sizeof(sei) };
                     NMRUNFILEDLGW nmrfd;
+                    /* Ctrl+Shift with Enter or OK runs the command elevated, as on Windows. */
+                    BOOL bRunAs = (GetKeyState(VK_CONTROL) < 0) && (GetKeyState(VK_SHIFT) < 0);
 
                     ic = GetWindowTextLengthW(htxt);
                     if (ic == 0)
@@ -584,6 +589,7 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                     GetWindowTextW(htxt, psz, ic + 1);
                     sei.hwnd = hwnd;
                     sei.nShow = SW_SHOWNORMAL;
+                    sei.lpVerb = bRunAs ? L"runas" : NULL;
                     sei.lpFile = psz;
                     StrTrimW(psz, L" \t");
 
@@ -656,11 +662,14 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                             break;
 
                         case RF_OK:
+                        {
                             /* We use SECL_NO_UI because we don't want to see
                              * errors here, but we will try again below and
                              * there we will output our errors. */
-                            if (SUCCEEDED(ShellExecCmdLine(hwnd, pszExpanded, pszStartDir, SW_SHOWNORMAL, NULL,
-                                                           SECL_ALLOW_NONEXE | SECL_NO_UI)))
+                            HRESULT hrExec = ShellExecCmdLine(hwnd, pszExpanded, pszStartDir, SW_SHOWNORMAL, NULL,
+                                                              SECL_ALLOW_NONEXE | SECL_NO_UI |
+                                                              (bRunAs ? SECL_RUNAS : 0));
+                            if (SUCCEEDED(hrExec))
                             {
                                 /* Call GetWindowText again in case the contents of the edit box have changed. */
                                 GetWindowTextW(htxt, psz, ic + 1);
@@ -668,7 +677,8 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                                 EndDialog(hwnd, IDOK);
                                 break;
                             }
-                            else if (ShellExecuteExW(&sei))
+                            /* A declined consent must not bring up a second prompt. */
+                            else if (hrExec != HRESULT_FROM_WIN32(ERROR_CANCELLED) && ShellExecuteExW(&sei))
                             {
                                 /* Call GetWindowText again in case the contents of the edit box have changed. */
                                 GetWindowTextW(htxt, psz, ic + 1);
@@ -676,6 +686,7 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                                 EndDialog(hwnd, IDOK);
                                 break;
                             }
+                        }
 
                         /* Fall-back */
                         case RF_RETRY:
@@ -1055,18 +1066,11 @@ int WINAPI RestartDialogEx(HWND hWndOwner, LPCWSTR lpwstrReason, DWORD uFlags, D
 
 EXTERN_C int WINAPI LogoffWindowsDialog(HWND hWndOwner)
 {
-    typedef DWORD (WINAPI *ShellShFunc)(HWND hWndParent, LPCWSTR pUserName, DWORD dwExcludeOptions);
-    HINSTANCE msginaDll = LoadLibraryW(L"msgina.dll");
-    ShellShFunc pShellShutdownDialog;
-
-    if (!msginaDll)
-        return 0;
-
-    pShellShutdownDialog = (ShellShFunc)GetProcAddress(msginaDll, "ShellShutdownDialog");
-    if (pShellShutdownDialog && pShellShutdownDialog(hWndOwner, NULL, ~0x01UL) == 0x01)
+    /* Windows 11 signs out at once; only NoLogoff stops it. */
+    UNREFERENCED_PARAMETER(hWndOwner);
+    if (ShellGetAllowedShutdownOptions() & 0x01)
         ExitWindowsEx(EWX_LOGOFF, 0);
 
-    FreeLibrary(msginaDll);
     return 0;
 }
 
@@ -1077,25 +1081,6 @@ EXTERN_C int WINAPI LogoffWindowsDialog(HWND hWndOwner)
 int WINAPI RestartDialog(HWND hWndOwner, LPCWSTR lpstrReason, DWORD uFlags)
 {
     return RestartDialogEx(hWndOwner, lpstrReason, uFlags, 0);
-}
-
-/*************************************************************************
- * ExitWindowsDialog_backup
- *
- * NOTES
- *     Used as a backup solution to shutdown the OS in case msgina.dll
- *     somehow cannot be found.
- */
-VOID ExitWindowsDialog_backup(HWND hWndOwner)
-{
-    TRACE("(%p)\n", hWndOwner);
-
-    if (ConfirmDialog(hWndOwner, IDS_SHUTDOWN_PROMPT, IDS_SHUTDOWN_TITLE))
-    {
-        EnablePrivilege(L"SeShutdownPrivilege", TRUE);
-        ExitWindowsEx(EWX_SHUTDOWN, 0);
-        EnablePrivilege(L"SeShutdownPrivilege", FALSE);
-    }
 }
 
 /*************************************************************************
@@ -1111,30 +1096,22 @@ VOID ExitWindowsDialog_backup(HWND hWndOwner)
  */
 void WINAPI ExitWindowsDialog(HWND hWndOwner)
 {
-    typedef DWORD (WINAPI *ShellShFunc)(HWND hWndParent, LPCWSTR pUserName, DWORD dwExcludeOptions);
-    HINSTANCE msginaDll = LoadLibraryW(L"msgina.dll");
+    DWORD returnValue;
 
     TRACE("(%p)\n", hWndOwner);
 
-    HWND parent = hWndOwner;
-
-    /* If the DLL cannot be found for any reason, then it simply uses a
-       dialog box to ask if the user wants to shut down the computer. */
-    if (!msginaDll)
+    /* NoClose: Windows shows the Restrictions message box, not the dialog. */
+    if (SHRestricted(REST_NOCLOSE))
     {
-        TRACE("Unable to load msgina.dll.\n");
-        ExitWindowsDialog_backup(parent);
+        SHRestrictedMessageBox(hWndOwner);
         return;
     }
 
-    ShellShFunc pShellShutdownDialog = (ShellShFunc)GetProcAddress(msginaDll, "ShellShutdownDialog");
-    if (pShellShutdownDialog)
-    {
-        /* Actually call the function */
-        DWORD returnValue = pShellShutdownDialog(parent, NULL, 0);
+    /* On Vista+ the "Shut Down Windows" dialog lives in shell32 itself. */
+    returnValue = ShellShutdownWindowsDialog(hWndOwner, 0);
 
-        switch (returnValue)
-        {
+    switch (returnValue)
+    {
         case 0x01: /* Log off user */
         {
             ExitWindowsEx(EWX_LOGOFF, 0);
@@ -1178,17 +1155,8 @@ void WINAPI ExitWindowsDialog(HWND hWndOwner)
             }
             break;
         }
-        /* If the option is any other value */
-        default:
-            break;
-        }
+    /* If the option is any other value */
+    default:
+        break;
     }
-    else
-    {
-        /* If the function cannot be found, then revert to using the backup solution */
-        TRACE("Unable to find the 'ShellShutdownDialog' function");
-        ExitWindowsDialog_backup(parent);
-    }
-
-    FreeLibrary(msginaDll);
 }

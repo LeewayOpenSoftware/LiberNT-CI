@@ -81,6 +81,7 @@ typedef struct _LSAP_LOGON_CONTEXT
     HANDLE ClientProcessHandle;
     HANDLE ConnectionHandle;
     BOOL TrustedCaller;
+    BOOL ClientWow64;
 } LSAP_LOGON_CONTEXT, *PLSAP_LOGON_CONTEXT;
 
 typedef struct _SAMPR_ULONG_ARRAY
@@ -126,6 +127,28 @@ LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
 NTSTATUS
 LsapLogonUser(PLSA_API_MSG RequestMsg,
               PLSAP_LOGON_CONTEXT LogonContext);
+
+/* wow64.c */
+NTSTATUS
+LsapWow64ConvertString32(
+    _In_ const LSA_WOW64_STRING *Source,
+    _In_ ULONG Base32,
+    _In_ PVOID Buffer,
+    _In_ ULONG BufferSize,
+    _Out_ PUNICODE_STRING Target);
+
+BOOLEAN
+LsapWow64IsWow64Request(
+    _In_ PLSA_API_MSG RequestMsg,
+    _In_opt_ PLSAP_LOGON_CONTEXT LogonContext);
+
+VOID
+LsapWow64ToNative(
+    _Inout_ PLSA_API_MSG RequestMsg);
+
+VOID
+LsapWow64FromNative(
+    _Inout_ PLSA_API_MSG RequestMsg);
 
 VOID
 LsapTerminateLogon(
@@ -497,6 +520,17 @@ NTAPI
 LsapGetDpapiPrekey(
     _In_ PLUID LogonId,
     _Out_ PLSA_STRING Prekey);
+
+/* Q8: called by msv1_0 after a successful interactive password change, with the
+ * SHA-1 digests of the old and new passwords (never cleartext). Re-encrypts the
+ * user's DPAPI master keys and extends the credhist chain. */
+NTSTATUS
+NTAPI
+LsapDpapiOnPasswordChange(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_reads_bytes_(20) const UCHAR *OldDigest,
+    _In_reads_bytes_(20) const UCHAR *NewDigest);
 
 NTSTATUS
 NTAPI

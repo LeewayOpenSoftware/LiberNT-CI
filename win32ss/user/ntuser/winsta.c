@@ -353,7 +353,8 @@ IntWinStaOkToClose(
     PWIN32_OKAYTOCLOSEMETHOD_PARAMETERS OkToCloseParameters = Parameters;
     PPROCESSINFO ppi;
 
-    ppi = PsGetCurrentProcessWin32Process();
+    /* Judge the process that owns the handle, not the session we are attached to */
+    ppi = OkToCloseParameters->Process ? PsGetProcessWin32Process(OkToCloseParameters->Process) : NULL;
 
     if (ppi && (OkToCloseParameters->Handle == ppi->hwinsta))
     {
@@ -514,6 +515,9 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Setup Menu */
     MenuInit();
 
+    /* The first paint after the mode set keeps the boot logo, not a blank desktop. */
+    SpiSetBootScreenWallpaper();
+
     /* Show the desktop */
     pdesk = IntGetActiveDesktop();
     if (pdesk != NULL)
@@ -593,7 +597,7 @@ CheckWinstaAttributeAccess(ACCESS_MASK DesiredAccess, DWORD NonInteractiveError)
 PWINSTATION_OBJECT FASTCALL
 IntGetProcessWindowStation(HWINSTA *phWinSta OPTIONAL)
 {
-    PWINSTATION_OBJECT pWinSta;
+    PWINSTATION_OBJECT pWinSta = NULL;
     PPROCESSINFO ppi = GetW32ProcessInfo();
     HWINSTA hWinSta = ppi->hwinsta;
     if (phWinSta)

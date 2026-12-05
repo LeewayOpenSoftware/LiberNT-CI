@@ -11,11 +11,7 @@
 DBG_DEFAULT_CHANNEL(UserInput);
 
 /* LastRITEventTickCount update cycle has been adjusted from 60s to 1s since NT6 */
-#if (NTDDI_VERSION < NTDDI_VISTA)
-#define LAST_RIT_EVENT_UPDATE_INTERVAL 60000UL
-#else
 #define LAST_RIT_EVENT_UPDATE_INTERVAL 1000UL
-#endif
 
 #define MOUSE_INPUT_BUFFER_SIZE 64
 
@@ -1240,8 +1236,8 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               RtlCopyMemory(&ptiTo->MessageQueue->CaretInfo,
                             &ptiFrom->MessageQueue->CaretInfo,
                             sizeof(ptiTo->MessageQueue->CaretInfo));
-              IntSetFocusMessageQueue(NULL);
-              IntSetFocusMessageQueue(ptiTo->MessageQueue);
+              IntSetFocusMessageQueue(gpdeskInputDesktop, NULL);
+              IntSetFocusMessageQueue(ptiTo->rpdesk, ptiTo->MessageQueue);
               IntSetForegroundThread(ptiTo);
            }
            else
@@ -1346,8 +1342,8 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
                  ptiTo->MessageQueue->spwndActive = 0;
                  if (ptiTo->MessageQueue == gpqForeground)
                  {
-                    IntSetFocusMessageQueue(NULL);
-                    IntSetFocusMessageQueue(ptiFrom->MessageQueue);
+                    IntSetFocusMessageQueue(gpdeskInputDesktop, NULL);
+                    IntSetFocusMessageQueue(ptiFrom->rpdesk, ptiFrom->MessageQueue);
                     IntSetForegroundThread(ptiFrom);
                  }
               }
@@ -1384,8 +1380,8 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
                  spwndActive->head.pti->MessageQueue->spwndActive = NULL;
                  ptiLive->MessageQueue->spwndActive = pwnd;
                  ptiLive->MessageQueue->spwndFocus = pwnd;
-                 IntSetFocusMessageQueue(NULL);
-                 IntSetFocusMessageQueue(ptiLive->MessageQueue);
+                 IntSetFocusMessageQueue(ptiLive->rpdesk, NULL);
+                 IntSetFocusMessageQueue(ptiLive->rpdesk, ptiLive->MessageQueue);
                  IntSetForegroundThread(ptiLive);
               }
            }
@@ -1423,7 +1419,7 @@ NtUserAttachThreadInput(
     IN BOOL fAttach)
 {
   NTSTATUS Status;
-  PTHREADINFO pti, ptiTo;
+  PTHREADINFO pti, ptiTo, ptiCurrent;
   BOOL Ret = FALSE;
 
   UserEnterExclusive();
@@ -1439,6 +1435,15 @@ NtUserAttachThreadInput(
      goto Exit;
   }
 
+  /* An attached thread shares its input state, so neither may be above the caller */
+  ptiCurrent = PsGetCurrentThreadWin32Thread();
+  if (!IntUipiIsThreadAllowed(ptiCurrent->ppi, pti, NULL) ||
+      !IntUipiIsThreadAllowed(ptiCurrent->ppi, ptiTo, NULL))
+  {
+     EngSetLastError(ERROR_ACCESS_DENIED);
+     goto Exit;
+  }
+
   Status = UserAttachThreadInput( pti, ptiTo, fAttach);
   if (!NT_SUCCESS(Status))
   {
@@ -1451,6 +1456,23 @@ Exit:
   TRACE("Leave NtUserAttachThreadInput, ret=%d\n",Ret);
   UserLeave();
   return Ret;
+}
+
+/* Whether an injected event may go where it would land now: the focus window's thread for a key
+ * (the choice ProcessKeyEvent makes), the foreground window's thread for the mouse; the window
+ * under the pointer is tested again when the mouse message is queued */
+static BOOL
+IntUipiInjectionAllowed(PTHREADINFO ptiCaller, BOOL bKeyboard)
+{
+    PUSER_MESSAGE_QUEUE pQueue = IntGetFocusMessageQueue();
+    PWND Wnd;
+    PTHREADINFO ptiTarget;
+
+    if (!pQueue)
+        return TRUE;
+    Wnd = (bKeyboard && pQueue->spwndFocus) ? pQueue->spwndFocus : pQueue->spwndActive;
+    ptiTarget = Wnd ? Wnd->head.pti : (bKeyboard ? pQueue->ptiKeyboard : pQueue->ptiMouse);
+    return IntUipiIsThreadAllowed(ptiCaller->ppi, ptiTarget, Wnd);
 }
 
 /*
@@ -1525,6 +1547,15 @@ NtUserSendInput(
         {
             SetLastNtError(Status);
             goto cleanup;
+        }
+
+        /* Input for a thread of higher integrity is dropped before it touches any state,
+         * and counted as sent, as on Windows */
+        if ((SafeInput.type == INPUT_MOUSE || SafeInput.type == INPUT_KEYBOARD) &&
+            !IntUipiInjectionAllowed(pti, SafeInput.type == INPUT_KEYBOARD))
+        {
+            uRet++;
+            continue;
         }
 
         switch (SafeInput.type)

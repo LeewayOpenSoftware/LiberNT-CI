@@ -226,14 +226,17 @@ STRINGTABLE
 BEGIN
     IDS_STATUS_YES "Da"
     IDS_STATUS_NO "Nu"
-    IDS_STATUS_DISK_HEALTHY "funcțional"
-    IDS_STATUS_DISK_SICK "deteriorat"
-    IDS_STATUS_UNAVAILABLE "INDISPONIBIL"
     IDS_STATUS_ONLINE "conectat"
     IDS_STATUS_OFFLINE "neconectat"
-    IDS_STATUS_NO_MEDIA "inexistent"
-    IDS_INFO_BOOT "Boot"
-    IDS_INFO_SYSTEM "System"
+    IDS_STATUS_VOLUME_HEALTHY "funcțional"
+    IDS_STATUS_VOLUME_FAILED "deteriorat"
+    IDS_STATUS_VOLUME_NO_MEDIA "inexistent"
+    IDS_STATUS_VOLUME_REBUILD "Rebuild"
+    IDS_STATUS_VOLUME_UNUSABLE "INDISPONIBIL"
+    IDS_INFO_VOLUME_BOOT "Boot"
+    IDS_INFO_VOLUME_SYSTEM "System"
+    IDS_INFO_VOLUME_HIDDEN "Hidden"
+    IDS_INFO_VOLUME_OFFLINE "Offline"
 END
 
 /* CMD Messages for commands */
@@ -326,6 +329,8 @@ STRINGTABLE
 BEGIN
     IDS_ERROR_MSG_NO_SCRIPT "Eroare la deschiderea fișierului script: %s\n"
     IDS_ERROR_MSG_BAD_ARG "Eroare la prelucrarea argumentului: %s\n"
+    IDS_ERROR_NOT_SUPPORTED "\nVirtual Disk Service error:\nThe operation is not supported by the object.\n\n"
+    IDS_ERROR_ENCOUNTERED "\nDiskPart has encountered an error: %s\nSee the System Event Log for more information.\n\n"
     IDS_ERROR_INVALID_ARGS "Argumente nevalide\n"
     IDS_ERROR_NO_MEDIUM "Fără mediu în dispozitiv.\n"
 END

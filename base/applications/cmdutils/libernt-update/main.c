@@ -1,10 +1,10 @@
 /*
  * PROJECT:     LiberNT Update
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     libernt-update.exe: command line over libservicing (stage 1 core)
+ * PURPOSE:     orosi-update.exe: command line over libservicing (stage 1 core)
  * COPYRIGHT:   Copyright 2026 Leeway Open Software
  *
- * Usage: libernt-update [--image <root>] <command> [arguments]
+ * Usage: orosi-update [--image <root>] <command> [arguments]
  *   init [--trust-cer <file.cer>]     create the servicing tree; install the trusted dev certificate
  *   query                              target, trust anchor, packages and their state
  *   verify <package-dir>               enforce verification only; writes nothing
@@ -19,6 +19,7 @@
  */
 
 #include "../../../system/servicing/libservicing/libservicing.h"
+#include "service_client.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,11 +27,18 @@
 
 static void Usage(void)
 {
-    fputs("usage: libernt-update [--image <root>] <command> [arguments]\n"
+    fputs("usage: orosi-update [--image <root>] <command> [arguments]\n"
           "  init [--trust-cer <file.cer>] | query | verify <dir> | add-package <dir>\n"
           "  add-package --from <url>   fetch the package over HTTP, then verify and stage it\n"
+          "  add-package --exe <file>   verify and stage a standalone package .exe (its signed contents)\n"
           "  apply <id> <version> [--confirm] | confirm <id> <version> | rollback <id> <version>\n"
           "  remove-package <id> <version> | pending | export-log <dest-dir>\n", stderr);
+}
+
+static BOOL IsServiceVerb(const WCHAR *cmd)
+{
+    return !wcscmp(cmd, L"confirm") || !wcscmp(cmd, L"rollback") ||
+           !wcscmp(cmd, L"remove-package");
 }
 
 static const char *ErrName(DWORD e)
@@ -52,13 +60,16 @@ static const char *ErrName(DWORD e)
         case LN_E_VERIFY_FINAL: return "final-hash-mismatch";
         case LN_E_NO_TRUST_ANCHOR: return "no-trust-anchor";
         case LN_E_NO_BOOT_APPLIER: return "boot-updater-not-installed";
+        case LN_E_PACKAGE_INVALID: return "package-exe-damaged";
+        case LN_E_NOT_APPLICABLE: return "not-applicable";
+        case LN_E_SUPERSEDED: return "superseded";
         default: return "win32-error";
     }
 }
 
 static int Fail(const char *what, DWORD err)
 {
-    fprintf(stderr, "libernt-update: %s failed: %s (0x%08lx)\n", what, ErrName(err), (unsigned long)err);
+    fprintf(stderr, "orosi-update: %s failed: %s (0x%08lx)\n", what, ErrName(err), (unsigned long)err);
     return (int)(err ? err : 1);
 }
 
@@ -76,7 +87,7 @@ static int CmdInit(LN_TARGET *t, int argc, WCHAR **argv)
         if (!wcscmp(argv[i], L"--trust-cer") && i + 1 < argc)
         {
             char h[65];
-            WCHAR *dst = LnTargetPath(t, L"trust\\Leeway-LiberNT-Update-DEV.cer");
+            WCHAR *dst = LnTargetPath(t, L"trust\\Leeway-Orosi-Update-DEV.cer");
             DWORD err = LnCertFileSha256(argv[i + 1], h);
 
             if (!err && dst)
@@ -100,7 +111,7 @@ static int CmdQuery(const LN_TARGET *t)
     size_t n, i;
     LN_JOURNAL j;
     DWORD err;
-    WCHAR *cer = LnTargetPath(t, L"trust\\Leeway-LiberNT-Update-DEV.cer");
+    WCHAR *cer = LnTargetPath(t, L"trust\\Leeway-Orosi-Update-DEV.cer");
     char h[65];
 
     printf("target: %s\nidentity: %s\n", t->mode == LnTargetOnline ? "online" : "image", t->identity);
@@ -187,6 +198,25 @@ int wmain(int argc, WCHAR **argv)
     const WCHAR *image = NULL;
     const WCHAR *cmd;
     DWORD err;
+#ifdef LN_TESTING
+    {
+        /* host tests only (the CLI is compiled with -DLN_TESTING by Build-And-Test.ps1): accept the account
+         * running the test next to SYSTEM/Administrators, as libservicing-tests does, so an Image target can
+         * be driven unelevated */
+        HANDLE tok;
+        DWORD need = 0;
+        TOKEN_USER *tu;
+
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+        {
+            GetTokenInformation(tok, TokenUser, NULL, 0, &need);
+            tu = malloc(need);
+            if (tu && GetTokenInformation(tok, TokenUser, tu, need, &need))
+                LnTestExtraSid = tu->User.Sid;
+            CloseHandle(tok);
+        }
+    }
+#endif
     int a = 1;
     char *id = NULL, *ver = NULL;
     int rc = 0;
@@ -201,6 +231,26 @@ int wmain(int argc, WCHAR **argv)
         return (Usage(), 1);
     cmd = argv[a++];
 
+    /* These operations must cross the SYSTEM boundary.  The image mode is
+     * deliberately rejected: an offline target has no running service and
+     * must be handled by the bootstrap/applier, not by an admin CLI. */
+    if (IsServiceVerb(cmd))
+    {
+        LN_UPDATE_SERVICE_RESPONSE response;
+
+        if (mode == LnTargetImage || a + 1 >= argc)
+            return (Usage(), 1);
+        err = LnUpdateServiceCall(cmd, argv[a], argv[a + 1], &response);
+        if (err)
+            return Fail("service request", err);
+        if (!wcscmp(cmd, L"rollback"))
+            printf("%ls succeeded (transaction %s; manifest %s)\n", cmd,
+                   response.transaction, response.manifestSha256);
+        else
+            printf("%ls succeeded (manifest %s)\n", cmd, response.manifestSha256);
+        return 0;
+    }
+
     err = LnTargetOpen(&t, mode, image, !wcscmp(cmd, L"init") || !wcscmp(cmd, L"add-package"));
     if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
     {
@@ -211,7 +261,7 @@ int wmain(int argc, WCHAR **argv)
         }
         else
         {
-            fputs("libernt-update: the target has no servicing tree; run init first\n", stderr);
+            fputs("orosi-update: the target has no servicing tree; run init first\n", stderr);
             return 2;
         }
     }
@@ -242,7 +292,7 @@ int wmain(int argc, WCHAR **argv)
                 cerPath = argv[a + 2];
             else if (t.servicing[0])
             {
-                cer = LnTargetPath(&t, L"trust\\Leeway-LiberNT-Update-DEV.cer");
+                cer = LnTargetPath(&t, L"trust\\Leeway-Orosi-Update-DEV.cer");
                 cerPath = cer;
             }
             err = cerPath ? LnServicingVerifyPackage(argv[a], cerPath, &m) : LN_E_NO_TRUST_ANCHOR;
@@ -251,6 +301,14 @@ int wmain(int argc, WCHAR **argv)
                 return Fail("verify", err);
             printf("verified: %s %s (%u payloads), manifest.sig valid for the pinned certificate\n", m.packageId, m.releaseVersion, (unsigned)m.itemCount);
             LnManifestFree(&m);
+            return 0;
+        }
+        if (a + 1 < argc && !wcscmp(argv[a], L"--exe"))
+        {
+            err = LnServicingAddPackageExe(&t, argv[a + 1], txid);
+            if (err)
+                return Fail("add-package --exe", err);
+            printf("staged, transaction %s\n", txid);
             return 0;
         }
         if (a + 1 < argc && !wcscmp(argv[a], L"--from"))
@@ -315,11 +373,14 @@ int wmain(int argc, WCHAR **argv)
             printf("applied, every final hash verified (transaction %s)\n", txid);
             if (confirm)
             {
-                err = LnServicingConfirmHealth(&t, id, ver);
+                LN_UPDATE_SERVICE_RESPONSE response;
+
+                err = mode == LnTargetImage ? ERROR_NOT_SUPPORTED :
+                      LnUpdateServiceCall(L"confirm", argv[a], argv[a + 1], &response);
                 if (err)
                     rc = Fail("confirm", err);
                 else
-                    puts("confirmed");
+                    printf("confirmed (manifest %s)\n", response.manifestSha256);
             }
         }
     }

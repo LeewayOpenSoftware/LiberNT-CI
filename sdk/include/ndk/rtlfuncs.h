@@ -3576,6 +3576,18 @@ RtlIsNameLegalDOS8Dot3(
 NTSYSAPI
 NTSTATUS
 NTAPI
+RtlQueryEnvironmentVariable(
+    _In_opt_ PVOID Environment,
+    _In_reads_(NameLength) PWSTR Name,
+    _In_ SIZE_T NameLength,
+    _Out_writes_(ValueLength) PWSTR Value,
+    _In_ SIZE_T ValueLength,
+    _Out_ PSIZE_T ReturnLength
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
 RtlQueryEnvironmentVariable_U(
     _In_opt_ PWSTR Environment,
     _In_ PCUNICODE_STRING Name,
@@ -3593,6 +3605,17 @@ NTSTATUS
 NTAPI
 RtlSetCurrentDirectory_U(
     _In_ PUNICODE_STRING name
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlSetEnvironmentVar(
+    _Inout_opt_ PWSTR *Environment,
+    _In_reads_(NameLength) PCWSTR Name,
+    _In_ SIZE_T NameLength,
+    _In_reads_opt_(ValueLength) PCWSTR Value,
+    _In_ SIZE_T ValueLength
 );
 
 NTSYSAPI
@@ -5765,6 +5788,13 @@ RtlRunOnceComplete(
     _In_ ULONG Flags,
     _In_opt_ PVOID Context);
 
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+#define RTLP_NUMBER_OF_NTUSER_WNDPROCS 24
+#else
+#define RTLP_NUMBER_OF_NTUSER_WNDPROCS 23
+#endif
+#define RTLP_NUMBER_OF_NTUSER_WORKERPROCS 11
+
 #endif
 
 #if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (defined(__REACTOS__) && defined(_NTDLLBUILD_))
@@ -5803,22 +5833,6 @@ RtlConvertLCIDToString(
     _In_ ULONG Padding,
     _Out_writes_(Size) PWSTR pResultBuf,
     _In_ ULONG Size);
-
-_Success_(return != FALSE)
-NTSYSAPI
-BOOLEAN
-NTAPI
-RtlCultureNameToLCID(
-    _In_ PCUNICODE_STRING String,
-    _Out_ PLCID Lcid);
-
-_Success_(return != FALSE)
-NTSYSAPI
-BOOLEAN
-NTAPI
-RtlLCIDToCultureName(
-    _In_ LCID Lcid,
-    _Inout_ PUNICODE_STRING String);
 
 NTSYSAPI
 NTSTATUS
@@ -5911,6 +5925,30 @@ RtlIsValidLocaleName(
 
 #endif /* Win Vista or ReactOS Ntdll build */
 
+#if (NTDDI_VERSION >= NTDDI_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+
+#endif /* (NTDDI_VERSION >= NTDDI_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+
+#endif /* NTDDI_VERSION >= NTDDI_WIN10 */
+
+#if (NTDDI_VERSION >= NTDDI_WIN11)
+
+NTSTATUS
+NTAPI
+RtlFlsAllocEx(
+    _In_ PFLS_CALLBACK_FUNCTION Callback,
+    _Out_opt_ PULONG Unknown,
+    _Out_ PULONG FlsIndex);
+
+PVOID
+WINAPI
+RtlFlsGetValue2(
+    _In_ ULONG FlsIndex);
+
+#endif /* NTDDI_VERSION >= NTDDI_WIN11 */
+
 #if (_WIN32_WINNT >= _WIN32_WINNT_WIN7) || (defined(__REACTOS__) && defined(_NTDLLBUILD_))
 
 // NTSYSAPI
@@ -5926,6 +5964,27 @@ RtlTryAcquireSRWLockExclusive(PRTL_SRWLOCK SRWLock);
 #endif /* Win7 or ReactOS Ntdll build */
 
 #endif // NTOS_MODE_USER
+
+#if (defined(NTOS_MODE_USER) && (_WIN32_WINNT >= _WIN32_WINNT_VISTA)) || \
+    (_WIN32_WINNT >= _WIN32_WINNT_WIN8)
+
+_Success_(return != FALSE)
+NTSYSAPI
+BOOLEAN
+NTAPI
+RtlCultureNameToLCID(
+    _In_ PCUNICODE_STRING String,
+    _Out_ PLCID Lcid);
+
+_Success_(return != FALSE)
+NTSYSAPI
+BOOLEAN
+NTAPI
+RtlLCIDToCultureName(
+    _In_ LCID Lcid,
+    _Inout_ PUNICODE_STRING String);
+
+#endif /* Vista+ ntdll, Win8+ ntoskrnl, or ReactOS */
 
 NTSYSAPI
 NTSTATUS

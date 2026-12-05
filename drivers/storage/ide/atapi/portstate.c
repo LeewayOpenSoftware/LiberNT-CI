@@ -194,7 +194,7 @@ AtaPortOnResetNotification(
         if (!(DeviceBitmap & (1 << (ULONG)AtaScsiAddress.TargetId)))
             continue;
 
-        if (DevExt->Device.DeviceFlags & DEVICE_PNP_STARTED)
+        if (DevExt->PnpStarted)
             Event = ACTION_ENUM_DEVICE | ACTION_DEVICE_CONFIG;
         else
             Event = ACTION_ENUM_DEVICE; // ACPI _GTF is not ready yet
@@ -983,6 +983,8 @@ AtaPortWorkerSignalDpc(
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
     AtaPortSignalWorkerThread(PortData);
 }

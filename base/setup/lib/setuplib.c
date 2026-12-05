@@ -647,6 +647,53 @@ LoadSetupInf(
     return ERROR_SUCCESS;
 }
 
+/* Whether Setup can look into the partition and finds a FreeLoader store at its root */
+static BOOLEAN
+HoldsBootLoaderStore(
+    _In_ PPARTENTRY PartEntry)
+{
+    if (!PartEntry->IsPartitioned || !PartEntry->Volume ||
+        PartEntry->Volume->FormatState != Formatted)
+    {
+        return FALSE;
+    }
+    return DoesFileExist_2(PartEntry->DeviceName, L"freeldr.ini");
+}
+
+/**
+ * @brief
+ * Find the system partition an installed copy already boots from:
+ * the active partition of its disk when that one holds its freeldr.ini,
+ * otherwise the install partition itself when it does.
+ *
+ * @return
+ * The partition, or NULL when the installed copy has no boot store
+ * Setup can recognize; the caller then chooses one as for a new install.
+ **/
+PPARTENTRY
+NTAPI
+FindInstalledSystemPartition(
+    _In_ PPARTENTRY InstallPartition)
+{
+    PDISKENTRY DiskEntry = InstallPartition->DiskEntry;
+    PLIST_ENTRY Entry;
+    PPARTENTRY PartEntry;
+
+    for (Entry = DiskEntry->PrimaryPartListHead.Flink;
+         Entry != &DiskEntry->PrimaryPartListHead;
+         Entry = Entry->Flink)
+    {
+        PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+        if (IsPartitionActive(PartEntry) && HoldsBootLoaderStore(PartEntry))
+            return PartEntry;
+    }
+
+    if (HoldsBootLoaderStore(InstallPartition))
+        return InstallPartition;
+
+    return NULL;
+}
+
 /**
  * @brief   Find or set the active system partition.
  **/
@@ -884,17 +931,35 @@ InitDestinationPaths(
     {
         if (DiskEntry->BiosFound)
         {
+            ULONG HwFixedDiskNumber = DiskEntry->HwFixedDiskNumber;
+            PPARTENTRY SystemPartition = DiskEntry->PartList->SystemPartition;
+
+            /*
+             * The installed system will be started by the BIOS from the
+             * system disk, which then becomes the first BIOS hard disk.
+             * Any disk enumerated before it now is most likely the medium
+             * Setup was started from (e.g. a USB stick, possibly not even
+             * seen by NTOS), which will not be there anymore at that time.
+             * Therefore, number the disks starting from the system disk.
+             */
+            if (SystemPartition &&
+                SystemPartition->DiskEntry->MediaType == FixedMedia &&
+                SystemPartition->DiskEntry->BiosFound &&
+                SystemPartition->DiskEntry->HwFixedDiskNumber <= HwFixedDiskNumber)
+            {
+                HwFixedDiskNumber -= SystemPartition->DiskEntry->HwFixedDiskNumber;
+            }
 #if 1
             Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer),
                              L"multi(0)disk(0)rdisk(%lu)partition(%lu)\\",
-                             DiskEntry->HwFixedDiskNumber,
+                             HwFixedDiskNumber,
                              PartEntry->OnDiskPartitionNumber);
 #else
             Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer),
                              L"multi(%lu)disk(%lu)rdisk(%lu)partition(%lu)\\",
                              DiskEntry->HwAdapterNumber,
                              DiskEntry->HwControllerNumber,
-                             DiskEntry->HwFixedDiskNumber,
+                             HwFixedDiskNumber,
                              PartEntry->OnDiskPartitionNumber);
 #endif
             DPRINT1("Fixed disk found by BIOS, using MULTI ARC path '%S'\n", PathBuffer);
@@ -1249,6 +1314,13 @@ DoUpdate:
          * an upgrade only replaces what the new inventory still lists.
          */
         RegRemoveObsoleteSettings(pSetupData->SetupInf, L"HiveInfs.Upgrade.Remove");
+
+        /*
+         * Remove device nodes the carried-over hive encoded under the previous
+         * PCI DevFn layout, so the re-enumeration on first boot does not leave
+         * a duplicate stack and an unreadable, still-lettered CD-ROM behind.
+         */
+        RegRemoveStaleDeviceNodes();
     }
 
     do

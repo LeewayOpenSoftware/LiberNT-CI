@@ -8,6 +8,7 @@ list(APPEND SOURCE
     CalculatePopupWindowPosition.c
     CallWindowProc.c
     CallbackNesting.c
+    CallbackException.c
     CharFuncs.c
     CloseWindow.c
     ClipboardAccess.c
@@ -34,6 +35,7 @@ list(APPEND SOURCE
     DisplayConfigTarget.c
     DM_REPOSITION.c
     Dpi.c
+    DpiForceWindow.c
     DpiHostingBehavior.c
     DpiAwareness.c
     DpiScaleRule.c
@@ -50,6 +52,7 @@ list(APPEND SOURCE
     ForegroundHideLaunch.c
     ForegroundRetake.c
     ForegroundRight.c
+    ForegroundSwitchDesktop.c
     ForegroundStartup.c
     GetClassInfo.c
     GetDCEx.c
@@ -70,6 +73,7 @@ list(APPEND SOURCE
     GW_ENABLEDPOPUP.c
     HiddenChildWindowPos.c
     ImeWindow.c
+    ImeWindowZOrder.c
     InitializeLpkHooks.c
     InjectTouchInput.c
     InputMessageSource.c
@@ -91,6 +95,7 @@ list(APPEND SOURCE
     MessageStateAnalyzer.c
     MinimizedPosition.c
     ModernUser32.c
+    MsgWaitInputAvailable.c
     NestedActivation.c
     NestedWindowPos.c
     NcPaintRgn.c
@@ -128,6 +133,8 @@ list(APPEND SOURCE
     SetWindowPlacement.c
     ShellHookShowActive.c
     SharedInputLanguage.c
+    ShellHookShowActive.c
+    SetWindowPosOwnerTree.c
     SetWindowPosZOrder.c
     WindowDisplayAffinity.c
     WindowRegionFrame.c

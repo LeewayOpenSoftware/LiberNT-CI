@@ -110,6 +110,25 @@ Volume::WriteBarrierEnabled()
 }
 
 NTSTATUS
+Volume::CommitRecord(_In_ class FileRecord* Record)
+{
+    ULONGLONG Offset = 0;
+    NTSTATUS Status;
+
+    if (!Record ||
+        Record->RecordNumber == MAXULONG ||
+        !NT_SUCCESS(MFT->GetFileRecordDiskOffset(Record->RecordNumber,
+                                                 &Offset)))
+    {
+        return FlushVolume();
+    }
+    Status = CommitRange(Offset, MFT->FileRecordSize);
+    if (Status == STATUS_NOT_IMPLEMENTED)
+        Status = FlushVolume();
+    return Status;
+}
+
+NTSTATUS
 Volume::OrderAfter(_In_ ULONGLONG PointerOffset, _In_ ULONG PointerLength,
                    _In_ ULONGLONG PointeeOffset, _In_ ULONG PointeeLength)
 {
@@ -187,3 +206,31 @@ Volume::FlushVolumeRange(_In_ ULONGLONG Offset,
 
     return NtfsFlushVolumeRangeContext(IoContext, Offset, Length);
 }
+
+#ifdef NTFS_J36_HOOK
+void
+Volume::J36ArmFailBlock(_In_ ULONGLONG Offset)
+{
+    NtfsJ36ArmFailBlockContext(IoContext, Offset);
+}
+
+void
+Volume::J36ReadConfig(_Out_ long* RecordN, _Out_ long* BitmapN)
+{
+    NtfsJ36ReadConfigContext(IoContext, RecordN, BitmapN);
+}
+#endif
+
+#ifdef NTFS_J31C_HOOK
+VOID
+Volume::J31cReadControl(_Out_ long* HaltRecord, _Out_ long* EmulateBase)
+{
+    NtfsJ31cReadControlContext(IoContext, HaltRecord, EmulateBase);
+}
+
+VOID
+Volume::J31cResetNow()
+{
+    NtfsJ31cResetNowContext(IoContext);
+}
+#endif

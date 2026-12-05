@@ -8,6 +8,7 @@ extern void func_AnimatedCursor(void);
 extern void func_AttachThreadInput(void);
 extern void func_CalculatePopupWindowPosition(void);
 extern void func_CallbackNesting(void);
+extern void func_CallbackException(void);
 extern void func_CharFuncs(void);
 extern void func_CloseWindow(void);
 extern void func_ComboBox(void);
@@ -52,6 +53,7 @@ extern void func_ForegroundAfterHide(void);
 extern void func_ForegroundHideLaunch(void);
 extern void func_ForegroundRetake(void);
 extern void func_ForegroundRight(void);
+extern void func_ForegroundSwitchDesktop(void);
 extern void func_ForegroundStartup(void);
 extern void func_FrameMetrics(void);
 extern void func_GetClassInfo(void);
@@ -72,6 +74,7 @@ extern void func_GhostWindow(void);
 extern void func_GW_ENABLEDPOPUP(void);
 extern void func_HiddenChildWindowPos(void);
 extern void func_ImeWindow(void);
+extern void func_ImeWindowZOrder(void);
 extern void func_InitializeLpkHooks(void);
 extern void func_InjectTouchInput(void);
 extern void func_InputMessageSource(void);
@@ -92,6 +95,7 @@ extern void func_MenuBarBackground(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_MinimizedPosition(void);
 extern void func_ModernUser32(void);
+extern void func_MsgWaitInputAvailable(void);
 extern void func_NestedActivation(void);
 extern void func_NestedWindowPos(void);
 extern void func_NcPaintRgn(void);
@@ -129,6 +133,7 @@ extern void func_SetScrollRange(void);
 extern void func_SetWindowPlacement(void);
 extern void func_ShellHookShowActive(void);
 extern void func_SharedInputLanguage(void);
+extern void func_SetWindowPosOwnerTree(void);
 extern void func_SetWindowPosZOrder(void);
 extern void func_WindowDisplayAffinity(void);
 extern void func_WindowRegionFrame(void);
@@ -165,6 +170,7 @@ const struct test winetest_testlist[] =
     { "AttachThreadInput", func_AttachThreadInput },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },
     { "CallbackNesting", func_CallbackNesting },
+    { "CallbackException", func_CallbackException },
     { "CharFuncs", func_CharFuncs },
     { "CloseWindow", func_CloseWindow },
     { "ComboBox", func_ComboBox },
@@ -209,6 +215,7 @@ const struct test winetest_testlist[] =
     { "ForegroundHideLaunch", func_ForegroundHideLaunch },
     { "ForegroundRetake", func_ForegroundRetake },
     { "ForegroundRight", func_ForegroundRight },
+    { "ForegroundSwitchDesktop", func_ForegroundSwitchDesktop },
     { "ForegroundStartup", func_ForegroundStartup },
     { "FrameMetrics", func_FrameMetrics },
     { "GetClassInfo", func_GetClassInfo },
@@ -229,6 +236,7 @@ const struct test winetest_testlist[] =
     { "GW_ENABLEDPOPUP", func_GW_ENABLEDPOPUP },
     { "HiddenChildWindowPos", func_HiddenChildWindowPos },
     { "ImeWindow", func_ImeWindow },
+    { "ImeWindowZOrder", func_ImeWindowZOrder },
     { "InitializeLpkHooks", func_InitializeLpkHooks },
     { "InjectTouchInput", func_InjectTouchInput },
     { "InputMessageSource", func_InputMessageSource },
@@ -249,6 +257,7 @@ const struct test winetest_testlist[] =
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "MinimizedPosition", func_MinimizedPosition },
     { "ModernUser32", func_ModernUser32 },
+    { "MsgWaitInputAvailable", func_MsgWaitInputAvailable },
     { "NestedActivation", func_NestedActivation },
     { "NestedWindowPos", func_NestedWindowPos },
     { "NcPaintRgn", func_NcPaintRgn },
@@ -286,6 +295,7 @@ const struct test winetest_testlist[] =
     { "SetWindowPlacement", func_SetWindowPlacement },
     { "ShellHookShowActive", func_ShellHookShowActive },
     { "SharedInputLanguage", func_SharedInputLanguage },
+    { "SetWindowPosOwnerTree", func_SetWindowPosOwnerTree },
     { "SetWindowPosZOrder", func_SetWindowPosZOrder },
     { "WindowDisplayAffinity", func_WindowDisplayAffinity },
     { "WindowRegionFrame", func_WindowRegionFrame },

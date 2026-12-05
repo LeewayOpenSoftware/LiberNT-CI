@@ -260,7 +260,18 @@ typedef struct _CM_KEY_BODY
     CM_TRANS_PTR Trans;
     GUID *KtmUow;
     LIST_ENTRY ContextListHead;
+
+    /* UAC registry virtualization: reads merge with the caller's store (CM_KEY_BODY_VIRTUAL),
+       and the write access the real key denied is redirected there (never granted here) */
+    UCHAR VirtualFlags;
+    ACCESS_MASK VirtualAccess;
+    PSID VirtualOwner;
 } CM_KEY_BODY, *PCM_KEY_BODY;
+
+#define CM_KEY_BODY_VIRTUAL                       0x01
+
+/* The access a virtualized open may redirect to the store instead of being refused */
+#define CM_VIRTUAL_WRITE_ACCESS                   (KEY_SET_VALUE | KEY_CREATE_SUB_KEY | DELETE)
 
 C_ASSERT(FIELD_OFFSET(CM_KEY_BODY, AccessCheckedLayerHeight) == 0x4);
 C_ASSERT(sizeof(PVOID) != 8 || FIELD_OFFSET(CM_KEY_BODY, KeyControlBlock) == 0x8);
@@ -1741,6 +1752,102 @@ NTAPI
 CmFlushKey(
     IN PCM_KEY_CONTROL_BLOCK Kcb,
     IN BOOLEAN EclusiveLock
+);
+
+//
+// UAC registry virtualization
+//
+NTSTATUS
+NTAPI
+CmpGetVirtualizationTarget(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _In_opt_ PCUNICODE_STRING Remaining,
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PULONG ControlFlags,
+    _Out_ PUNICODE_STRING StorePath
+);
+
+NTSTATUS
+NTAPI
+CmpReferenceStoreOfKeyBody(
+    _In_ PCM_KEY_BODY Body,
+    _In_ ACCESS_MASK Access,
+    _In_ BOOLEAN Create,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PCM_KEY_BODY *StoreBody
+);
+
+BOOLEAN
+NTAPI
+CmpEnumerateVirtualKey(
+    _In_ PCM_KEY_BODY KeyBody,
+    _In_ BOOLEAN Values,
+    _In_ ULONG Index,
+    _In_ ULONG Class,
+    _Out_ PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG ResultLength,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PNTSTATUS Status
+);
+
+BOOLEAN
+NTAPI
+CmpQueryVirtualKeyCounts(
+    _In_ PCM_KEY_BODY KeyBody,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PKEY_FULL_INFORMATION Merged,
+    _Out_ PNTSTATUS Status
+);
+
+NTSTATUS
+NTAPI
+CmpReferenceKeyForWrite(
+    _In_ HANDLE KeyHandle,
+    _In_ ACCESS_MASK Access,
+    _In_ BOOLEAN Create,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PCM_KEY_BODY *KeyBody
+);
+
+BOOLEAN
+NTAPI
+CmpIsInVirtualStore(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb
+);
+
+PSID
+NTAPI
+CmpCaptureVirtualOwner(
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext,
+    _In_ KPROCESSOR_MODE PreviousMode
+);
+
+BOOLEAN
+NTAPI
+CmpIsVirtualizedCaller(
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext,
+    _In_ KPROCESSOR_MODE PreviousMode
+);
+
+NTSTATUS
+NTAPI
+CmpReferenceVirtualStoreKey(
+    _In_ PCUNICODE_STRING StorePath,
+    _In_ BOOLEAN Create,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Inout_opt_ PCM_PARSE_CONTEXT FinalContext,
+    _Out_opt_ PACCESS_MASK GrantedAccess,
+    _Out_ PCM_KEY_BODY *KeyBody
+);
+
+NTSTATUS
+NTAPI
+CmSetKeyControlFlags(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _In_ ULONG ControlFlags
 );
 
 NTSTATUS

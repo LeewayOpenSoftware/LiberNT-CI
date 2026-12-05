@@ -520,13 +520,30 @@ error:
 }
 
 #ifdef __REACTOS__
-static BOOL SOFTPUB_HasIndirectData(CRYPT_PROVIDER_DATA *data)
+static BOOL SOFTPUB_InnerContentIs(CRYPT_PROVIDER_DATA *data, LPCSTR expected)
 {
-    char oid[sizeof(SPC_INDIRECT_DATA_OBJID)];
+    char oid[64];
     DWORD size = sizeof(oid);
 
     return CryptMsgGetParam(data->hMsg, CMSG_INNER_CONTENT_TYPE_PARAM, 0, oid, &size) &&
-           !strcmp(oid, SPC_INDIRECT_DATA_OBJID);
+           !strcmp(oid, expected);
+}
+
+/* Only a catalog signs its own content (a CTL). Any other subject needs indirect data
+ * whose digest matches the file, or a stapled foreign signature would verify. */
+static DWORD SOFTPUB_VerifySubjectContent(CRYPT_PROVIDER_DATA *data, HANDLE file)
+{
+    static const GUID catalog = { 0xDE351A43, 0x8E59, 0x11D0, { 0x8C,0x47,0x00,0xC0,0x4F,0xC2,0x95,0xEE } };
+
+    if (SOFTPUB_InnerContentIs(data, SPC_INDIRECT_DATA_OBJID))
+        return SOFTPUB_VerifyImageHash(data, file);
+    if (IsEqualGUID(&data->pPDSip->gSubject, &catalog) && SOFTPUB_InnerContentIs(data, szOID_CTL))
+        return ERROR_SUCCESS;
+    /* Windows 11 26100.9457 fails a CTL over a non-catalog subject as a bad digest
+       and any other content (measured: id-data) with CRYPT_E_BAD_MSG */
+    if (SOFTPUB_InnerContentIs(data, szOID_CTL))
+        return TRUST_E_BAD_DIGEST;
+    return CRYPT_E_BAD_MSG;
 }
 
 #endif
@@ -615,12 +632,22 @@ static DWORD SOFTPUB_LoadFileMessage(CRYPT_PROVIDER_DATA *data)
     err = SOFTPUB_CreateStoreFromMessage(data);
     if (err)
         goto error;
+#ifdef __REACTOS__
+    /* Foreign content has no registered decoder; reject it with the Windows
+       error for the content type (measured on 26100.9457: TRUST_E_BAD_DIGEST
+       for a CTL over a non-catalog subject, CRYPT_E_BAD_MSG for id-data)
+       instead of the decoder lookup failure. */
+    if (!SOFTPUB_InnerContentIs(data, SPC_INDIRECT_DATA_OBJID))
+    {
+        err = SOFTPUB_VerifySubjectContent(data, data->pWintrustData->pFile->hFile);
+        goto error;
+    }
+#endif
     err = SOFTPUB_DecodeInnerContent(data);
     if (err)
         goto error;
 #ifdef __REACTOS__
-    if (SOFTPUB_HasIndirectData(data))
-        err = SOFTPUB_VerifyImageHash(data, data->pWintrustData->pFile->hFile);
+    err = SOFTPUB_VerifySubjectContent(data, data->pWintrustData->pFile->hFile);
 #else
     err = SOFTPUB_VerifyImageHash(data, data->pWintrustData->pFile->hFile);
 #endif
@@ -1195,7 +1222,7 @@ static DWORD SOFTPUB_SelectSecondarySignature(CRYPT_PROVIDER_DATA *data, DWORD i
     }
     if (!err && data->pWintrustData->dwUnionChoice == WTD_CHOICE_FILE &&
      data->pWintrustData->pFile)
-        err = SOFTPUB_VerifyImageHash(data, data->pWintrustData->pFile->hFile);
+        err = SOFTPUB_VerifySubjectContent(data, data->pWintrustData->pFile->hFile);
     return err;
 }
 #endif
@@ -1342,25 +1369,27 @@ static BOOL SOFTPUB_ImprintMatches(const CRYPT_DER_BLOB *imprint, const CRYPT_DA
 static DWORD SOFTPUB_CheckTimeStampInfo(HCRYPTMSG msg, const CRYPT_DATA_BLOB *signature, FILETIME *time)
 {
     CRYPT_SEQUENCE_OF_ANY *info = NULL;
-    CRYPT_DATA_BLOB *octets = NULL;
     BYTE *content = NULL;
     DWORD size = 0, err = TRUST_E_TIME_STAMP;
 
     if (CryptMsgGetParam(msg, CMSG_CONTENT_PARAM, 0, NULL, &size) && (content = malloc(size)) &&
      CryptMsgGetParam(msg, CMSG_CONTENT_PARAM, 0, content, &size))
     {
-        if ((octets = SOFTPUB_DecodeLocal(X509_OCTET_STRING, content, size)))
-            info = SOFTPUB_DecodeLocal(X509_SEQUENCE_OF_ANY, octets->pbData, octets->cbData);
-        else
-            info = SOFTPUB_DecodeLocal(X509_SEQUENCE_OF_ANY, content, size);
+        /* The eContent octets hold the TSTInfo SEQUENCE itself. Windows 11
+           rejects a TSTInfo nested in a second OCTET STRING with the
+           decoder's error instead of unwrapping it. */
+        if (!(info = SOFTPUB_DecodeLocal(X509_SEQUENCE_OF_ANY, content, size)))
+            err = GetLastError();
     }
-    size = sizeof(*time);
-    /* FIXME: the Windows 11 error for a timestamp whose imprint does not match the signature is unmeasured */
-    if (info && info->cValue > 4 && CryptDecodeObjectEx(X509_ASN_ENCODING, X509_CHOICE_OF_TIME,
-     info->rgValue[4].pbData, info->rgValue[4].cbData, 0, NULL, time, &size))
-        err = SOFTPUB_ImprintMatches(&info->rgValue[2], signature) ? ERROR_SUCCESS : TRUST_E_BAD_DIGEST;
+    if (info)
+    {
+        size = sizeof(*time);
+        /* Windows 11 26100.9457 fails an imprint mismatch with NTE_BAD_HASH */
+        if (info->cValue > 4 && CryptDecodeObjectEx(X509_ASN_ENCODING, X509_CHOICE_OF_TIME,
+         info->rgValue[4].pbData, info->rgValue[4].cbData, 0, NULL, time, &size))
+            err = SOFTPUB_ImprintMatches(&info->rgValue[2], signature) ? ERROR_SUCCESS : NTE_BAD_HASH;
+    }
     LocalFree(info);
-    LocalFree(octets);
     free(content);
     return err;
 }
@@ -1395,14 +1424,12 @@ static CMSG_SIGNER_INFO *SOFTPUB_GetTokenSigner(CRYPT_PROVIDER_DATA *data, HCRYP
     return NULL;
 }
 
-static DWORD SOFTPUB_VerifyTimeStampToken(CRYPT_PROVIDER_DATA *data, DWORD signerIdx, DWORD counterIdx,
- HCRYPTMSG msg)
+static DWORD SOFTPUB_VerifyTimeStampToken(CRYPT_PROVIDER_DATA *data, DWORD signerIdx,
+ const CRYPT_PROVIDER_SGNR *counter, HCRYPTMSG msg, PCCERT_CONTEXT *tokenCert, FILETIME *time)
 {
-    CRYPT_PROVIDER_SGNR *counter = &data->pasSigners[signerIdx].pasCounterSigners[counterIdx];
     PCCERT_CONTEXT cert = NULL;
     CERT_INFO certInfo;
-    FILETIME time;
-    DWORD store, err = ERROR_SUCCESS;
+    DWORD store, err;
 
     memset(&certInfo, 0, sizeof(certInfo));
     certInfo.Issuer = counter->psSigner->Issuer;
@@ -1411,36 +1438,32 @@ static DWORD SOFTPUB_VerifyTimeStampToken(CRYPT_PROVIDER_DATA *data, DWORD signe
         cert = CertGetSubjectCertificateFromStore(data->pahStores[store], data->dwEncoding, &certInfo);
     if (!cert)
     {
-        counter->dwError = TRUST_E_NO_SIGNER_CERT;
         data->padwTrustStepErrors[TRUSTERROR_STEP_MSG_COUNTERSIGCERT] = CRYPT_E_NOT_FOUND;
         return TRUST_E_COUNTER_SIGNER;
     }
 
-    data->psPfns->pfnAddCert2Chain(data, signerIdx, TRUE, counterIdx, cert);
     if (!CryptMsgControl(msg, 0, CMSG_CTRL_VERIFY_SIGNATURE, cert->pCertInfo))
-        counter->dwError = GetLastError();
+        err = GetLastError();
     else
-        counter->dwError = SOFTPUB_CheckTimeStampInfo(msg, &data->pasSigners[signerIdx].psSigner->EncryptedHash, &time);
-    if (counter->dwError)
+        err = SOFTPUB_CheckTimeStampInfo(msg, &data->pasSigners[signerIdx].psSigner->EncryptedHash, time);
+    if (err)
     {
-        data->padwTrustStepErrors[TRUSTERROR_STEP_MSG_COUNTERSIGINFO] = counter->dwError;
-        err = TRUST_E_COUNTER_SIGNER;
+        data->padwTrustStepErrors[TRUSTERROR_STEP_MSG_COUNTERSIGINFO] = err;
+        CertFreeCertificateContext(cert);
+        return err;
     }
-    else if (SOFTPUB_IsTimeStampCert(cert))
-    {
-        counter->dwSignerType = SGNR_TYPE_TIMESTAMP;
-        counter->sftVerifyAsOf = time;
-        data->pasSigners[signerIdx].sftVerifyAsOf = time;
-    }
-    CertFreeCertificateContext(cert);
-    return err;
+    *tokenCert = cert;
+    return ERROR_SUCCESS;
 }
 
 static DWORD SOFTPUB_SaveTimeStampToken(CRYPT_PROVIDER_DATA *data, DWORD signerIdx, const CRYPT_ATTR_BLOB *token)
 {
     CRYPT_PROVIDER_SGNR sgnr = { sizeof(sgnr), { 0 } };
+    PCCERT_CONTEXT cert = NULL;
     HCERTSTORE store;
     HCRYPTMSG msg;
+    FILETIME time;
+    BOOL added = FALSE;
     DWORD err;
 
     if (!(msg = SOFTPUB_OpenTimeStampToken(data, token)))
@@ -1452,19 +1475,35 @@ static DWORD SOFTPUB_SaveTimeStampToken(CRYPT_PROVIDER_DATA *data, DWORD signerI
         return err;
     }
     sgnr.sftVerifyAsOf = data->sftSystemTime;
-    if (!data->psPfns->pfnAddSgnr2Chain(data, TRUE, signerIdx, &sgnr))
-    {
-        err = GetLastError();
-        data->psPfns->pfnFree(sgnr.psSigner);
-        CryptMsgClose(msg);
-        return err;
-    }
     if ((store = CertOpenStore(CERT_STORE_PROV_MSG, data->dwEncoding, 0, 0, msg)))
     {
         data->psPfns->pfnAddStore2Chain(data, store);
         CertCloseStore(store, 0);
     }
-    err = SOFTPUB_VerifyTimeStampToken(data, signerIdx, data->pasSigners[signerIdx].csCounterSigners - 1, msg);
+    err = SOFTPUB_VerifyTimeStampToken(data, signerIdx, &sgnr, msg, &cert, &time);
+    /* Windows 11 counts a token countersigner only when the token validates
+       and its signer holds the timestamping EKU; a valid token from any
+       other signer is ignored rather than counted or failed. */
+    if (!err && SOFTPUB_IsTimeStampCert(cert))
+    {
+        sgnr.dwSignerType = SGNR_TYPE_TIMESTAMP;
+        sgnr.sftVerifyAsOf = time;
+        if (!data->psPfns->pfnAddSgnr2Chain(data, TRUE, signerIdx, &sgnr))
+            err = GetLastError();
+        else
+        {
+            added = TRUE;
+            if (!data->psPfns->pfnAddCert2Chain(data, signerIdx, TRUE,
+             data->pasSigners[signerIdx].csCounterSigners - 1, cert))
+                err = GetLastError();
+            else
+                data->pasSigners[signerIdx].sftVerifyAsOf = time;
+        }
+    }
+    if (cert)
+        CertFreeCertificateContext(cert);
+    if (!added)
+        data->psPfns->pfnFree(sgnr.psSigner);
     CryptMsgClose(msg);
     return err;
 }

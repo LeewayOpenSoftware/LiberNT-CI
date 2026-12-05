@@ -153,6 +153,57 @@ ReadMftBitmapByte(
         : STATUS_END_OF_FILE;
 }
 
+#ifdef NTFS_J31C_HOOK
+static volatile long NtfsJ31cConfigDone = 0;
+static long NtfsJ31cHaltRecord = 0;
+static long NtfsJ31cEmulateBase = 0;
+static volatile long NtfsJ31cInChunkSeen = 0;
+
+static VOID
+NtfsJ31cEnsureConfig(_In_ PVolume DiskVolume)
+{
+    if (InterlockedCompareExchange(&NtfsJ31cConfigDone, 1, 0) == 0)
+        DiskVolume->J31cReadControl(&NtfsJ31cHaltRecord, &NtfsJ31cEmulateBase);
+}
+
+static bool
+NtfsJ31cEmulateBaseGet(_In_ PVolume DiskVolume)
+{
+    NtfsJ31cEnsureConfig(DiskVolume);
+    return NtfsJ31cEmulateBase != 0;
+}
+
+static bool
+NtfsJ31cShouldHalt(_In_ PVolume DiskVolume)
+{
+    NtfsJ31cEnsureConfig(DiskVolume);
+    if (NtfsJ31cHaltRecord <= 0)
+        return false;
+    return InterlockedIncrement(&NtfsJ31cInChunkSeen) == NtfsJ31cHaltRecord;
+}
+#endif
+
+#ifdef NTFS_J36_HOOK
+static volatile long NtfsJ36ConfigDone = 0;
+static long NtfsJ36RecordN = 0;
+static long NtfsJ36BitmapN = 0;
+static volatile long NtfsJ36Seen = 0;
+
+static void
+NtfsJ36EnsureConfig(_In_ PVolume DiskVolume)
+{
+    if (InterlockedCompareExchange(&NtfsJ36ConfigDone, 1, 0) == 0)
+        DiskVolume->J36ReadConfig(&NtfsJ36RecordN, &NtfsJ36BitmapN);
+}
+
+static bool
+NtfsJ36Active(_In_ PVolume DiskVolume)
+{
+    NtfsJ36EnsureConfig(DiskVolume);
+    return NtfsJ36RecordN > 0 || NtfsJ36BitmapN > 0;
+}
+#endif
+
 static NTSTATUS
 WriteMftBitmapByte(
     _In_ PFileRecord MftFile,
@@ -284,6 +335,52 @@ MasterFileTable::GetFileRecordDiskOffset(_In_ ULONGLONG RecordNumber,
     }
     return STATUS_NOT_FOUND;
 }
+
+#ifdef NTFS_J31C_HOOK
+NTSTATUS
+MasterFileTable::J31cCommitMftBitmapByte(_In_ PFileRecord MftFile,
+                                         _In_ PAttribute BitmapAttribute,
+                                         _In_ ULONGLONG ByteOffset)
+{
+    ULONGLONG Offset;
+    PDataRun Run;
+
+    if (!MftFile || !BitmapAttribute || !DiskVolume)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!BitmapAttribute->IsNonResident)
+    {
+        /* A resident $Bitmap lives inside $MFT record 0; commit that record. */
+        ULONGLONG RecordDiskOffset;
+        NTSTATUS Status = GetFileRecordDiskOffset(0, &RecordDiskOffset);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        return DiskVolume->CommitRange(RecordDiskOffset, FileRecordSize);
+    }
+
+    Offset = ByteOffset;
+    for (Run = MftFile->GetCachedDataRuns(BitmapAttribute); Run; Run = Run->NextRun)
+    {
+        ULONGLONG RunSize = GetRunSize(Run);
+
+        if (Offset < RunSize)
+        {
+            ULONGLONG Disk;
+            ULONG Bpc;
+            ULONGLONG Base;
+
+            if (Run->IsSparse)
+                return STATUS_NOT_IMPLEMENTED;
+            Disk = GetOffset(Run->LCN) + Offset;
+            Bpc = BytesPerCluster(DiskVolume);
+            Base = Bpc ? Disk - (Disk % Bpc) : Disk;
+            return DiskVolume->CommitRange(Base, Bpc ? Bpc : 512);
+        }
+        Offset -= RunSize;
+    }
+    return STATUS_NOT_FOUND;
+}
+#endif
 
 NTSTATUS
 MasterFileTable::GetMftBitmapByteDiskOffset(_In_ PFileRecord MftFile,
@@ -857,6 +954,9 @@ MasterFileTable::AllocateFileRecord(
     UCHAR BitmapByte;
     UCHAR BitMask;
     NTSTATUS Status;
+#ifdef NTFS_J36_HOOK
+    long j36seen = 0;
+#endif
 
     if (!File)
         return STATUS_INVALID_PARAMETER;
@@ -1243,6 +1343,20 @@ ScanAgain:
     }
     else
     {
+#ifdef NTFS_J36_HOOK
+        /* J36 ERR-REC: arm the record block's write to fail, before the
+         * (barrier-off) synchronous commit or the (barrier-on) forced flush. */
+        if (NtfsJ36Active(DiskVolume))
+        {
+            j36seen = InterlockedIncrement(&NtfsJ36Seen);
+            if (NtfsJ36RecordN > 0 && j36seen == NtfsJ36RecordN)
+            {
+                ULONGLONG RecOff;
+                if (NT_SUCCESS(GetFileRecordDiskOffset(Candidate, &RecOff)))
+                    DiskVolume->J36ArmFailBlock(RecOff);
+            }
+        }
+#endif
         /*
          * Inside a chunk that has already grown, the record, its bitmap bit
          * and the parent index entry are separate blocks of the write-back
@@ -1260,13 +1374,19 @@ ScanAgain:
         {
             ULONGLONG RecordDiskOffset;
 
-            Status = GetFileRecordDiskOffset(Candidate, &RecordDiskOffset);
-            if (NT_SUCCESS(Status))
-                Status = DiskVolume->CommitRange(RecordDiskOffset, FileRecordSize);
-            else if (Status == STATUS_NOT_IMPLEMENTED)
-                Status = DiskVolume->FlushVolume(); /* record spans a run boundary */
-            if (!NT_SUCCESS(Status))
-                goto Done;
+#ifdef NTFS_J31C_HOOK
+            /* J31c: emulate the pre-fix BASE by skipping the record pre-commit. */
+            if (!NtfsJ31cEmulateBaseGet(DiskVolume))
+#endif
+            {
+                Status = GetFileRecordDiskOffset(Candidate, &RecordDiskOffset);
+                if (NT_SUCCESS(Status))
+                    Status = DiskVolume->CommitRange(RecordDiskOffset, FileRecordSize);
+                else if (Status == STATUS_NOT_IMPLEMENTED)
+                    Status = DiskVolume->FlushVolume(); /* record spans a run boundary */
+                if (!NT_SUCCESS(Status))
+                    goto Done;
+            }
         }
     }
 
@@ -1362,6 +1482,48 @@ ScanAgain:
             goto Done;
         }
     }
+
+#ifdef NTFS_J31C_HOOK
+    /*
+     * J31c deterministic repro. On the configured in-chunk record, make the
+     * bitmap bit durable and then cut power. With the barrier ON the guard
+     * flushes the record before the bit, so the record survives the cut; on an
+     * emulate-base build (barrier off, pre-commit skipped) the cut leaves the
+     * set bit naming a zeroed record. The machine never returns from the reset.
+     */
+    if (Candidate < RecordCount && NtfsJ31cShouldHalt(DiskVolume))
+    {
+        (void)J31cCommitMftBitmapByte(MFTFile, BitmapAttribute, ByteOffset);
+        DiskVolume->J31cResetNow();
+    }
+#endif
+
+#ifdef NTFS_J36_HOOK
+    /*
+     * J36 fault injection. On the configured in-chunk record, force the device
+     * write so the armed failure fires deterministically. ERR-REC (record block
+     * armed above): with the barrier on, the forced flush of the bit block makes
+     * the guard write the record first, which fails and stays closed (the bit is
+     * never written); with the barrier off this record was already committed and
+     * failed above, so we never reach here. ERR-BITMAP: arm the bit block, then
+     * force its write to fail after the record is durable.
+     */
+    if (Candidate < RecordCount && j36seen != 0)
+    {
+        ULONGLONG BitOff;
+        ULONG BitLen;
+
+        if (((NtfsJ36RecordN > 0 && j36seen == NtfsJ36RecordN) ||
+             (NtfsJ36BitmapN > 0 && j36seen == NtfsJ36BitmapN)) &&
+            NT_SUCCESS(GetMftBitmapByteDiskOffset(MFTFile, BitmapAttribute, ByteOffset,
+                                                  &BitOff, &BitLen)))
+        {
+            if (NtfsJ36BitmapN > 0 && j36seen == NtfsJ36BitmapN)
+                DiskVolume->J36ArmFailBlock(BitOff);
+            (void)DiskVolume->CommitRange(BitOff, BitLen);
+        }
+    }
+#endif
 
     *File = NewFile;
     NewFile = NULL;

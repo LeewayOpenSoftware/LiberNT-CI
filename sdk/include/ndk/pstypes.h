@@ -465,8 +465,10 @@ typedef struct _PS_CREATE_INFO
 #define JOB_OBJECT_UILIMIT_GLOBALATOMS          0x0020
 #define JOB_OBJECT_UILIMIT_DESKTOP              0x0040
 #define JOB_OBJECT_UILIMIT_EXITWINDOWS          0x0080
-#define JOB_OBJECT_UILIMIT_ALL                  0x00FF
-#define JOB_OBJECT_UILIMIT_VALID_FLAGS          0x00FF
+#define JOB_OBJECT_UILIMIT_IME                  0x0100
+#define JOB_OBJECT_UILIMIT_INJECTION            0x0200
+#define JOB_OBJECT_UILIMIT_ALL                  0x03FF
+#define JOB_OBJECT_UILIMIT_VALID_FLAGS          0x03FF
 
 //
 // Job Security Limit Flags
@@ -1361,9 +1363,6 @@ typedef enum _APPHELPCACHESERVICECLASS
     ApphelpCacheServiceUpdate = 2,
     ApphelpCacheServiceFlush = 3,
     ApphelpCacheServiceDump = 4,
-
-    ApphelpDBGReadRegistry = 0x100,
-    ApphelpDBGWriteRegistry = 0x101,
 } APPHELPCACHESERVICECLASS;
 
 
@@ -1413,6 +1412,14 @@ typedef struct _THREAD_BASIC_INFORMATION
     KPRIORITY Priority;
     KPRIORITY BasePriority;
 } THREAD_BASIC_INFORMATION, *PTHREAD_BASIC_INFORMATION;
+
+#if defined(_M_IX86)
+typedef struct _THREAD_DESCRIPTOR_INFORMATION
+{
+    ULONG Selector;
+    LDT_ENTRY Entry;
+} THREAD_DESCRIPTOR_INFORMATION, *PTHREAD_DESCRIPTOR_INFORMATION;
+#endif
 
 typedef struct _THREAD_NAME_INFORMATION
 {

@@ -1,6 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 Leeway Open Software
 <#
 .SYNOPSIS
-    Builds (and signs) a LiberNT Update package: manifest.json, payload\, catalog.cat.
+    Builds (and signs) an Orosi Update package: manifest.json, payload\, catalog.cat.
 
 .DESCRIPTION
     The package layout is the S1 contract: manifest.json + catalog.cat + payload\. The catalog covers
@@ -11,6 +13,8 @@
         @{ Target = 'Windows\System32\foo.dll'; Content = 'text' }      replace/create with that content
         @{ Target = 'Windows\System32\old.dll'; Delete = $true }        delete
         @{ Target = 'Windows\System32\drivers\d.sys'; Content = 'x'; DriverStart = 3 }   driver
+        @{ Target = 'Windows\System32
+toskrnl.exe'; Content = 'x'; Class = 'boot' }     boot-class (swap route)
 
     Switches for negative fixtures:
         -Unsigned          no catalog.cat at all (valid for a non-driver package: the catalog is optional)
@@ -31,6 +35,10 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][hashtable[]]$Items,
     [string]$Type = 'system-component',
+    [hashtable]$Applicability,
+    [string]$Kb,
+    [string]$Title,
+    [string]$Description,
     [string]$KeyDir = (Join-Path $env:USERPROFILE '.leeway-dev-signing'),
     [string]$SigningPfx,
     [string]$SigningPasswordFile,
@@ -43,7 +51,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $SigningPfx) { $SigningPfx = Join-Path $KeyDir 'Leeway-LiberNT-Update-DEV.pfx' }
+if (-not $SigningPfx) { $SigningPfx = Join-Path $KeyDir 'Leeway-Orosi-Update-DEV.pfx' }
 if (-not $SigningPasswordFile) { $SigningPasswordFile = Join-Path $KeyDir 'pfx-password.txt' }
 $utf8 = New-Object Text.UTF8Encoding($false)
 
@@ -62,10 +70,13 @@ foreach ($it in $Items) {
     }
     $rel = ('f{0}.bin' -f $n++)
     $file = Join-Path $OutDir ('payload\' + $rel)
-    [IO.File]::WriteAllText($file, [string]$it.Content, $utf8)
+    if ($it.ContainsKey('Source')) { Copy-Item -LiteralPath $it.Source -Destination $file }
+    elseif ($it.Content -is [byte[]]) { [IO.File]::WriteAllBytes($file, $it.Content) }   # binary payload (lab stubs)
+    else { [IO.File]::WriteAllText($file, [string]$it.Content, $utf8) }
     $sha = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLower()
     $entry = [ordered]@{ path = $rel; target = $it.Target; sha256 = $sha }
     if ($it.ContainsKey('DriverStart')) { $entry.driverStart = [int]$it.DriverStart }
+    if ($it.ContainsKey('Class')) { $entry.class = [string]$it.Class }           # 'boot' = boot-class swap route
     $payloads += $entry
 }
 
@@ -74,11 +85,16 @@ $manifest = [ordered]@{
     packageId         = $PackageId
     releaseVersion    = $Version
     type              = $Type
-    targetFamily      = 'LiberNT'
+    targetFamily      = 'Orosi'
     architecture      = 'amd64'
     certificateSha256 = $certSha
     payloads          = $payloads
 }
+if ($Applicability) { $manifest.applicability = $Applicability }
+# optional, display only (wusa): the KB number, a title and a description; covered by the manifest signature
+if ($Kb) { $manifest.kb = $Kb }
+if ($Title) { $manifest.title = $Title }
+if ($Description) { $manifest.description = $Description }
 $manifestPath = Join-Path $OutDir 'manifest.json'
 [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6), $utf8)
 

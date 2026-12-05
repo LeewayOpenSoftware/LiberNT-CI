@@ -893,8 +893,12 @@ NtUserCallTwoParam(
         }
 
         case TWOPARAM_ROUTINE_ENABLEWINDOW:
-            Ret = IntEnableWindow((HWND)Param1, (BOOL)Param2);
+        {
+            /* IntEnableWindow is shared with win32k's own callers; the caller is judged here */
+            PWND pWnd = UserGetWindowObject((HWND)Param1);
+            Ret = pWnd && IntUipiCheckWindowChange(pWnd) && IntEnableWindow((HWND)Param1, (BOOL)Param2);
             break;
+        }
 
         case TWOPARAM_ROUTINE_SHOWOWNEDPOPUPS:
         {
@@ -1268,23 +1272,6 @@ NtUserCallHwnd(
             if (Window) State = Window->state;
             UserLeave();
             return State;
-        }
-
-        case HWND_ROUTINE_ROS_ENABLENCDPISCALING:
-        {
-            PWND Window;
-            BOOL Ret = FALSE;
-
-            UserEnterShared();
-            Window = UserGetWindowObject(hWnd);
-            if (Window && Window->head.pti == PsGetCurrentThreadWin32Thread() && !(Window->style & WS_CHILD) &&
-                !(Window->state2 & WNDS2_WMCREATEMSGPROCESSED) &&
-                NTUSER_DPI_CONTEXT_GET_AWARENESS(Window->DpiContext) == DPI_AWARENESS_PER_MONITOR_AWARE)
-            {
-                Ret = TRUE;
-            }
-            UserLeave();
-            return Ret;
         }
     }
 

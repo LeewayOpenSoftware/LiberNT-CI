@@ -24,6 +24,7 @@ list(APPEND SOURCE
     InitiateShutdown.c
     IntegrityLabels.c
     LogonProcess.c
+    LogonSpecialAccount.c
     LogonSession.c
     LogonSessionEnd.c
     LogonUserNetwork.c
@@ -35,6 +36,7 @@ list(APPEND SOURCE
     LookupAccountSid.c
     MachineGuid.c
     NotifyBootConfigStatus.c
+    WindowsVersionValues.c
     OpenTrace.c
     PrivilegeNames.c
     QueryServiceConfig.c
@@ -48,16 +50,19 @@ list(APPEND SOURCE
     RegNotifyThreadAgnostic.c
     RegNotifyThreadExit.c
     RegLoadAppKey.c
+    RegLoadMUIString.c
     RegOpenKeyExW.c
     RegOpenKeyTransacted.c
     RegQueryInfoKey.c
+    RegQueryMultipleValues.c
     RegQueryValueExW.c
+    RegVirtualization.c
     RtlEncryptMemory.c
     SaferIdentifyLevel.c
     SaferLevels.c
     SaferRules.c
     SddlNullAcl.c
-    Elevation.c
+    SechostTraceForward.c
     SeclogonCaller.c
     ServiceArgs.c
     ServiceConfig2.c
@@ -76,6 +81,7 @@ list(APPEND SOURCE
     TokenIntegrity.c
     TokenIntegrityLevel.c
     TokenUac.c
+    UacPolicy.c
     TraceGuids.c
     UserHiveAccess.c
     svchlp.c)

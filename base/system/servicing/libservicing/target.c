@@ -8,7 +8,7 @@
  * The Image mode only reads and writes files below the given root. It never loads or runs
  * anything found there (DESIGN-v0, section 3).
  *
- * Trust boundary: everything under <root>\LiberNT\Servicing (store, trust anchor, journal, plan,
+ * Trust boundary: everything under <root>\Orosi\Servicing (store, trust anchor, journal, plan,
  * backups) decides what the engine installs as an administrator, so the tree is created with a
  * PROTECTED DACL that grants only SYSTEM and Administrators, and a target whose servicing tree has
  * another owner or any other ACE is refused (LN_E_INSECURE_TARGET) before anything is read from it.
@@ -21,8 +21,8 @@
 #include <aclapi.h>
 #include <sddl.h>
 
-#define SERVICING_REL L"LiberNT\\Servicing"
-#define LIBERNT_REL   L"LiberNT"
+#define SERVICING_REL L"Orosi\\Servicing"
+#define LIBERNT_REL   L"Orosi"
 
 #ifdef LN_TESTING
 PSID LnTestExtraSid = NULL;
@@ -40,26 +40,34 @@ static BOOL StartsWithNoCase(const WCHAR *s, const WCHAR *prefix)
     return _wcsnicmp(s, prefix, wcslen(prefix)) == 0;
 }
 
+/* Any signed file under the system roots (owner order 2026-11-11, S1-PACKAGE-EXE-DESIGN.md section 1): the
+ * signed manifest vouches for the content; this list only decides where a file may land and which route
+ * carries it. */
 BOOL LnTargetItemAllowed(const WCHAR *rel, int driverStart)
 {
     static const WCHAR *roots[] =
     {
-        L"Windows\\System32\\", L"Windows\\SysWOW64\\", L"Program Files\\", L"Program Files (x86)\\"
+        L"Windows\\", L"Program Files\\", L"Program Files (x86)\\"
     };
+    /* hives and their logs, the boot folder, the servicing tree itself */
     static const WCHAR *deniedPrefix[] =
     {
-        L"Windows\\System32\\config\\", L"Windows\\System32\\boot\\", L"LiberNT\\"
+        L"Windows\\System32\\config\\", L"Windows\\System32\\boot\\", L"Windows\\ServiceProfiles\\", L"Orosi\\"
     };
-    /* kernel, HAL, boot path and the critical processes: never replaced by the engine in stage 1 */
+    /* the boot path and the critical processes go through the boot-class route or not at all; the loader
+     * files, autochk and the boot applier are never replaced by a plan the applier itself executes */
     static const WCHAR *deniedName[] =
     {
         L"ntoskrnl.exe", L"ntkrnlmp.exe", L"ntkrnlpa.exe", L"ntkrpamp.exe", L"ntdll.dll", L"smss.exe",
         L"csrss.exe", L"wininit.exe", L"winlogon.exe", L"services.exe", L"lsass.exe", L"bootvid.dll",
         L"kdcom.dll", L"ci.dll", L"win32k.sys", L"win32kbase.sys", L"win32kfull.sys", L"autochk.exe",
-        L"ntldr", L"bootmgr", L"freeldr.sys", L"freeldr.ini"
+        L"ntldr", L"bootmgr", L"freeldr.sys", L"freeldr.ini", L"rosload.exe", L"LiberNTUpdatePending.exe", L"OrosiUpdatePending.exe"
     };
+    /* registry hive files wherever they sit (user and service profiles): by name prefix and by extension */
+    static const WCHAR *deniedNamePrefix[] = { L"ntuser.dat", L"usrclass.dat" };
+    static const WCHAR *deniedExt[] = { L".regtrans-ms", L".blf" };
     const WCHAR *base, *ext;
-    size_t i, bl;
+    size_t i, bl, el;
     BOOL inRoot = FALSE, isDriver;
 
     if (!LnIsSafeRelativePath(rel))
@@ -84,6 +92,17 @@ BOOL LnTargetItemAllowed(const WCHAR *rel, int driverStart)
             return FALSE;
     }
     bl = wcslen(base);
+    for (i = 0; i < sizeof(deniedNamePrefix) / sizeof(deniedNamePrefix[0]); i++)
+    {
+        if (!_wcsnicmp(base, deniedNamePrefix[i], wcslen(deniedNamePrefix[i])))
+            return FALSE;
+    }
+    for (i = 0; i < sizeof(deniedExt) / sizeof(deniedExt[0]); i++)
+    {
+        el = wcslen(deniedExt[i]);
+        if (bl > el && !_wcsicmp(base + bl - el, deniedExt[i]))
+            return FALSE;
+    }
     if (!_wcsnicmp(base, L"hal", 3) && bl > 4 && !_wcsicmp(base + bl - 4, L".dll"))
         return FALSE;                                   /* hal*.dll */
 
@@ -92,12 +111,473 @@ BOOL LnTargetItemAllowed(const WCHAR *rel, int driverStart)
     if (isDriver)
     {
         /* drivers: only under System32\drivers, and only auto (2) or demand (3) / disabled (4) start;
-         * boot-start (0) and system-start (1) drivers are part of the boot path */
+         * boot-start (0) and system-start (1) drivers are part of the boot path (class "boot" route) */
         return StartsWithNoCase(rel, L"Windows\\System32\\drivers\\") && driverStart >= 2 && driverStart <= 4;
     }
-    if (driverStart != -1)
-        return FALSE;                                   /* driverStart only makes sense for a .sys */
-    return !_wcsicmp(ext, L".dll") || !_wcsicmp(ext, L".exe");
+    return driverStart == -1;                           /* any other file; driverStart only makes sense for a .sys */
+}
+
+/* ---- boot class ------------------------------------------------------------------------------ */
+
+static BOOL BootBaseIs(const WCHAR *base, const WCHAR *const *names, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++)
+    {
+        if (!_wcsicmp(base, names[i]))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* bit n = group n; 1 = kernel trio, 2 = drivers, 3 = ntdll, win32k and the critical processes (S1-GROUP3-DESIGN.md) */
+#define LN_BOOT_GROUPS_ENABLED ((1 << 1) | (1 << 2) | (1 << 3))
+
+int LnTargetBootGroup(const WCHAR *rel)
+{
+    /* kdcom.dll is NOT here (review N3): the Fallback entry has no switch that redirects it, and our labs boot
+     * with /DEBUG, so a bad kdcom would fail under Fallback too. It is refused until a loader switch exists. */
+    static const WCHAR *kernel[] = { L"ntoskrnl.exe", L"ntkrnlmp.exe", L"ntkrnlpa.exe", L"ntkrpamp.exe",
+                                     L"bootvid.dll" };
+    /* ci.dll is NOT here: it loads at phase 0, before any file our code reads, so no fallback covers it (owner
+     * decision 2026-11-11: refused until a loader switch exists) */
+    static const WCHAR *critical[] = { L"ntdll.dll", L"smss.exe", L"csrss.exe", L"wininit.exe", L"winlogon.exe",
+                                       L"services.exe", L"lsass.exe", L"win32k.sys", L"win32kbase.sys",
+                                       L"win32kfull.sys" };
+    const WCHAR *base = wcsrchr(rel, L'\\');
+    size_t bl;
+
+    base = base ? base + 1 : rel;
+    bl = wcslen(base);
+    if (!StartsWithNoCase(rel, L"Windows\\System32\\"))
+        return 0;
+    if (BootBaseIs(base, kernel, RTL_NUMBER_OF(kernel)) ||
+        (!_wcsnicmp(base, L"hal", 3) && bl > 4 && !_wcsicmp(base + bl - 4, L".dll")))
+        return 1;
+    if (BootBaseIs(base, critical, RTL_NUMBER_OF(critical)))
+        return 3;
+    if (bl > 4 && !_wcsicmp(base + bl - 4, L".sys") && StartsWithNoCase(rel, L"Windows\\System32\\drivers\\"))
+        return 2;
+    return 0;
+}
+
+/* ---- freeldr.ini fallback check ------------------------------------------------------------- */
+
+#define LNF_MAXSEC 24
+
+typedef struct _LNF_SEC
+{
+    char name[48];
+    char opts[400];
+    char kernel[64], hal[64];
+    char path[160];                 /* SystemPath */
+    int truncated;                  /* Options or SystemPath did not fit: never judge a cut-off value */
+} LNF_SEC;
+
+static void LnfCopy(char *dst, size_t cch, const char *src, size_t len)
+{
+    if (len >= cch)
+        len = cch - 1;
+    memcpy(dst, src, len);
+    dst[len] = 0;
+}
+
+/* value of "/KEY=" inside an Options string ("" when absent) */
+static void LnfOpt(const char *opts, const char *key, char *out, size_t cch)
+{
+    size_t kl = strlen(key);
+    const char *p = opts;
+
+    out[0] = 0;
+    while (*p)
+    {
+        if ((p == opts || p[-1] == ' ' || p[-1] == '\t') && !_strnicmp(p, key, kl))
+        {
+            size_t l = 0;
+
+            p += kl;
+            while (p[l] && p[l] != ' ' && p[l] != '\t')
+                l++;
+            LnfCopy(out, cch, p, l);
+            return;
+        }
+        p++;
+    }
+}
+
+/* is the bare switch (e.g. "/DETECTHAL") present as a whole word? */
+static BOOL LnfHasOpt(const char *opts, const char *sw)
+{
+    size_t l = strlen(sw);
+    const char *p = opts;
+
+    for (; *p; p++)
+    {
+        if ((p == opts || p[-1] == ' ' || p[-1] == '\t') && !_strnicmp(p, sw, l) &&
+            (p[l] == 0 || p[l] == ' ' || p[l] == '\t'))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void LnfEffective(const LNF_SEC *s, const char *key, const char *fromKey, const char *def,
+                         char *out, size_t cch)
+{
+    LnfOpt(s->opts, key, out, cch);
+    if (!out[0] && fromKey && fromKey[0])
+        LnfCopy(out, cch, fromKey, strlen(fromKey));
+    if (!out[0])
+        LnfCopy(out, cch, def, strlen(def));
+}
+
+static char *LnfTrim(char *s)
+{
+    char *e;
+
+    while (*s == ' ' || *s == '\t')
+        s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
+        *--e = 0;
+    return s;
+}
+
+static void LnfStem(const char *file, char *out, size_t cch)
+{
+    const char *dot = strrchr(file, '.');
+
+    LnfCopy(out, cch, file, dot ? (size_t)(dot - file) : strlen(file));
+}
+
+/* targets NULL: only the fallback entry is checked (a driver swap keeps the trio), and the three .old file
+ * names it loads are returned in old[]. */
+static BOOL LnfCheck(const char *ini, size_t len, const WCHAR *const *targets, size_t n, char old[3][80],
+                     char *why, size_t whyCch)
+{
+    LNF_SEC secs[LNF_MAXSEC];
+    char entries[LNF_MAXSEC][48];
+    char defaultOs[48] = "";
+    size_t nsec = 0, nent = 0, i, j;
+    int cur = -1;                       /* index in secs, -2 = [FREELOADER], -3 = [Operating Systems] */
+    char *buf, *line, *next;
+    const LNF_SEC *def = NULL;
+    char dk[64], dh[64], db[64], ok[64], oh[64], ob[64], sk[64], sh[64], sb[64];
+    BOOL found = FALSE;
+    const char *msg;
+
+    msg = "";
+    if (!ini || (targets && n != 3) || (!targets && n != 0))
+    {
+        msg = "the package must carry exactly the kernel, HAL and bootvid files";
+        goto out_msg;
+    }
+    buf = malloc(len + 1);
+    if (!buf)
+    {
+        msg = "out of memory";
+        goto out_msg;
+    }
+    memcpy(buf, ini, len);
+    buf[len] = 0;
+    memset(secs, 0, sizeof(secs));
+
+    for (line = buf; line && *line; line = next)
+    {
+        char *eq, *key, *val;
+
+        next = strchr(line, '\n');
+        if (next)
+            *next++ = 0;
+        line = LnfTrim(line);
+        if (!*line || *line == ';' || *line == '#')
+            continue;
+        if (*line == '[')
+        {
+            char *close = strchr(line, ']');
+            char name[48];
+
+            if (!close)
+                continue;
+            LnfCopy(name, sizeof(name), line + 1, (size_t)(close - line - 1));
+            if (!_stricmp(name, "FREELOADER"))
+                cur = -2;
+            else if (!_stricmp(name, "Operating Systems"))
+                cur = -3;
+            else if (nsec < LNF_MAXSEC)
+            {
+                LnfCopy(secs[nsec].name, sizeof(secs[nsec].name), name, strlen(name));
+                cur = (int)nsec++;
+            }
+            else
+                cur = -1;
+            continue;
+        }
+        eq = strchr(line, '=');
+        if (!eq)
+            continue;
+        *eq = 0;
+        key = LnfTrim(line);
+        val = LnfTrim(eq + 1);
+        if (*val == '"')
+        {
+            char *q = strchr(val + 1, '"');
+
+            val++;
+            if (q)
+                *q = 0;
+        }
+        if (cur == -2)
+        {
+            if (!_stricmp(key, "DefaultOS"))
+                LnfCopy(defaultOs, sizeof(defaultOs), val, strlen(val));
+        }
+        else if (cur == -3)
+        {
+            if (nent < LNF_MAXSEC)
+                LnfCopy(entries[nent++], sizeof(entries[0]), key, strlen(key));
+        }
+        else if (cur >= 0)
+        {
+            if (!_stricmp(key, "Options"))
+            {
+                if (strlen(val) >= sizeof(secs[cur].opts))
+                    secs[cur].truncated = 1;
+                LnfCopy(secs[cur].opts, sizeof(secs[cur].opts), val, strlen(val));
+            }
+            else if (!_stricmp(key, "SystemPath"))
+            {
+                if (strlen(val) >= sizeof(secs[cur].path))
+                    secs[cur].truncated = 1;
+                LnfCopy(secs[cur].path, sizeof(secs[cur].path), val, strlen(val));
+            }
+            else if (!_stricmp(key, "Kernel"))
+            {
+                if (strlen(val) >= sizeof(secs[cur].kernel))
+                    secs[cur].truncated = 1;
+                LnfCopy(secs[cur].kernel, sizeof(secs[cur].kernel), val, strlen(val));
+            }
+            else if (!_stricmp(key, "Hal"))
+            {
+                if (strlen(val) >= sizeof(secs[cur].hal))
+                    secs[cur].truncated = 1;
+                LnfCopy(secs[cur].hal, sizeof(secs[cur].hal), val, strlen(val));
+            }
+        }
+    }
+    free(buf);
+
+    for (i = 0; i < nsec; i++)
+    {
+        if (!_stricmp(secs[i].name, defaultOs))
+            def = &secs[i];
+    }
+    if (!def)
+    {
+        msg = "freeldr.ini has no default entry section";
+        goto out_msg;
+    }
+    if (def->truncated)
+    {
+        msg = "the default entry's Options or SystemPath is too long to be checked";
+        goto out_msg;
+    }
+    if (LnfHasOpt(def->opts, "/DETECTHAL"))
+    {
+        msg = "the default entry uses /DETECTHAL, which overrides /HAL= and breaks the fallback";
+        goto out_msg;
+    }
+    LnfEffective(def, "/KERNEL=", def->kernel, "ntoskrnl.exe", dk, sizeof(dk));
+    LnfEffective(def, "/HAL=", def->hal, "hal.dll", dh, sizeof(dh));
+    LnfEffective(def, "/BOOTVID=", NULL, "bootvid.dll", db, sizeof(db));
+
+    /* the package must replace exactly these three files, nothing else */
+    if (targets)
+    {
+        const char *want[3];
+        BOOL used[3] = { FALSE, FALSE, FALSE };
+
+        want[0] = dk;
+        want[1] = dh;
+        want[2] = db;
+        for (i = 0; i < 3; i++)
+        {
+            const WCHAR *base = wcsrchr(targets[i], L'\\');
+            char nb[64];
+            size_t k = 0;
+            BOOL ok3 = FALSE;
+
+            base = base ? base + 1 : targets[i];
+            for (; base[k] && k < sizeof(nb) - 1; k++)
+                nb[k] = (char)base[k];
+            nb[k] = 0;
+            for (j = 0; j < 3; j++)
+            {
+                if (!used[j] && !_stricmp(nb, want[j]))
+                {
+                    used[j] = TRUE;
+                    ok3 = TRUE;
+                    break;
+                }
+            }
+            if (!ok3)
+            {
+                msg = "a package file is not the kernel, HAL or bootvid the default boot entry loads";
+                goto out_msg;
+            }
+        }
+    }
+
+    LnfStem(dk, sk, sizeof(sk));
+    LnfStem(dh, sh, sizeof(sh));
+    LnfStem(db, sb, sizeof(sb));
+    for (i = 0; i < nent && !found; i++)
+    {
+        for (j = 0; j < nsec; j++)
+        {
+            const LNF_SEC *s = &secs[j];
+            char e1[80], e2[80], e3[80];
+
+            if (_stricmp(s->name, entries[i]) || s == def)
+                continue;
+            if (s->truncated || LnfHasOpt(s->opts, "/DETECTHAL") || _stricmp(s->path, def->path))
+                continue;                   /* same SystemPath, no /DETECTHAL, nothing cut off */
+            LnfEffective(s, "/KERNEL=", s->kernel, "ntoskrnl.exe", ok, sizeof(ok));
+            LnfEffective(s, "/HAL=", s->hal, "hal.dll", oh, sizeof(oh));
+            LnfEffective(s, "/BOOTVID=", NULL, "bootvid.dll", ob, sizeof(ob));
+            LnfCopy(e1, sizeof(e1), sk, strlen(sk));
+            strcat(e1, ".old");
+            LnfCopy(e2, sizeof(e2), sh, strlen(sh));
+            strcat(e2, ".old");
+            LnfCopy(e3, sizeof(e3), sb, strlen(sb));
+            strcat(e3, ".old");
+            if (!_stricmp(ok, e1) && !_stricmp(oh, e2) && !_stricmp(ob, e3))
+            {
+                found = TRUE;
+                if (old)
+                {
+                    LnfCopy(old[0], 80, e1, strlen(e1));
+                    LnfCopy(old[1], 80, e2, strlen(e2));
+                    LnfCopy(old[2], 80, e3, strlen(e3));
+                }
+                break;
+            }
+        }
+    }
+    if (!found)
+    {
+        msg = "freeldr.ini has no fallback entry loading the <name>.old kernel, HAL and bootvid";
+        goto out_msg;
+    }
+    if (why && whyCch)
+        why[0] = 0;
+    return TRUE;
+
+out_msg:
+    if (why && whyCch)
+        LnfCopy(why, whyCch, msg, strlen(msg));
+    return FALSE;
+}
+
+BOOL LnFreeldrFallbackMatches(const char *ini, size_t len, const WCHAR *const *targets, size_t n,
+                              char *why, size_t whyCch)
+{
+    return LnfCheck(ini, len, targets, n, NULL, why, whyCch);
+}
+
+BOOL LnFreeldrFallbackPresent(const char *ini, size_t len, char old[3][80], char *why, size_t whyCch)
+{
+    return LnfCheck(ini, len, NULL, 0, old, why, whyCch);
+}
+
+BOOL LnPeIdentity(const BYTE *data, size_t len, DWORD *sizeOfImage, DWORD *checkSum, DWORD *timeDateStamp)
+{
+    DWORD pe;
+
+    if (len < 0x40 || data[0] != 'M' || data[1] != 'Z')
+        return FALSE;
+    memcpy(&pe, data + 0x3C, sizeof(pe));
+    if (pe > len || len - pe < 24 + 68 || data[pe] != 'P' || data[pe + 1] != 'E' || data[pe + 2] || data[pe + 3])
+        return FALSE;
+    if (timeDateStamp)
+        memcpy(timeDateStamp, data + pe + 8, 4);
+    /* optional header starts at pe + 24; SizeOfImage at +56, CheckSum at +64 for both PE32 and PE32+ */
+    if (sizeOfImage)
+        memcpy(sizeOfImage, data + pe + 24 + 56, 4);
+    if (checkSum)
+        memcpy(checkSum, data + pe + 24 + 64, 4);
+    return TRUE;
+}
+
+BOOL LnOptionsUseOldTrio(const WCHAR *options)
+{
+    static const WCHAR *keys[] = { L"/KERNEL=", L"/HAL=", L"/BOOTVID=" };
+    size_t k;
+
+    for (k = 0; k < RTL_NUMBER_OF(keys); k++)
+    {
+        size_t kl = wcslen(keys[k]);
+        const WCHAR *p = options;
+
+        for (; *p; p++)
+        {
+            if ((p == options || p[-1] == L' ' || p[-1] == L'\t') && !_wcsnicmp(p, keys[k], kl))
+            {
+                const WCHAR *v = p + kl;
+                size_t l = 0;
+
+                while (v[l] && v[l] != L' ' && v[l] != L'\t')
+                    l++;
+                if (l >= 4 && !_wcsnicmp(v + l - 4, L".old", 4))
+                    return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+BOOL LnTargetBootItemAllowed(const WCHAR *rel, int driverStart)
+{
+    static const WCHAR *deniedPrefix[] =
+    {
+        L"Windows\\System32\\config\\", L"Windows\\System32\\boot\\", L"LiberNT\\", L"Orosi\\"
+    };
+    /* loader files and the updater's own binaries are never replaced by this route */
+    static const WCHAR *deniedName[] =
+    {
+        L"ntldr", L"bootmgr", L"freeldr.sys", L"freeldr.ini", L"rosload.exe", L"autochk.exe",
+        L"LiberNTUpdatePending.exe", L"libernt-update.exe",
+        L"OrosiUpdatePending.exe", L"orosi-update.exe"
+    };
+    size_t i;
+    int group;
+    const WCHAR *base;
+
+    if (!LnIsSafeRelativePath(rel))
+        return FALSE;
+    for (i = 0; i < RTL_NUMBER_OF(deniedPrefix); i++)
+    {
+        if (StartsWithNoCase(rel, deniedPrefix[i]))
+            return FALSE;
+    }
+    base = wcsrchr(rel, L'\\');
+    base = base ? base + 1 : rel;
+    for (i = 0; i < RTL_NUMBER_OF(deniedName); i++)
+    {
+        if (!_wcsicmp(base, deniedName[i]))
+            return FALSE;
+    }
+    group = LnTargetBootGroup(rel);
+    if (!group)
+        return FALSE;
+    /* Groups 1 (trio, review M3), 2 (drivers: on a fallback boot the loader and the kernel take the listed
+     * drivers from their .old pre-image, S1-BOOT-DRIVERS-DESIGN.md) and 3 (ntdll, win32k, the critical
+     * processes: the kernel, smss and wininit do the same, S1-GROUP3-DESIGN.md). */
+    if (!((1 << group) & LN_BOOT_GROUPS_ENABLED))
+        return FALSE;
+    if (group == 2)
+        return driverStart >= 0 && driverStart <= 4;    /* a driver must declare its Start in the signed manifest */
+    return driverStart == -1;                           /* win32k*.sys is a kernel module, not a service */
 }
 
 BOOL LnTargetPathAllowed(const WCHAR *rel)

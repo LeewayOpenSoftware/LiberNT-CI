@@ -1939,7 +1939,7 @@
 @ stdcall RtlCreateUserThread(ptr ptr long long long long ptr ptr ptr ptr)
 @ stdcall -arch=win64 RtlCultureNameToLCID()
 @ stdcall RtlDowncaseUnicodeChar(long)
-@ stdcall -arch=win64 RtlDuplicateUnicodeString()
+@ stdcall RtlDuplicateUnicodeString(long ptr ptr)
 @ stdcall -arch=win64 RtlFindExportedRoutineByName()
 @ stdcall -arch=win64 RtlFindNextForwardRunSet()
 @ stdcall -arch=win64 RtlFirstFreeAce()
@@ -2655,7 +2655,7 @@
 @ stdcall -arch=win64 KeQueryPrcbAddress(long)
 @ stub -arch=win64 KeQuerySystemCpuPartitionAffinity
 @ stdcall -arch=arm64 KeQueryTotalCycleTimeProcess(ptr ptr)
-@ stdcall -arch=win64 KeQueryTotalCycleTimeThread(ptr ptr)
+@ stdcall KeQueryTotalCycleTimeThread(ptr ptr)
 @ stdcall -arch=win64 KeQueryTypeEvent(ptr)
 @ stdcall -arch=win64 KeQueryUnbiasedInterruptTime()
 @ stdcall KeQueryUnbiasedInterruptTimePrecise(ptr)
@@ -2707,7 +2707,7 @@
 @ stdcall -arch=win64 KseRegisterShimEx(ptr ptr long ptr)
 @ stdcall -arch=win64 KseSetDeviceFlags(ptr ptr int64)
 @ stdcall -arch=win64 KseUnregisterShim(ptr ptr ptr)
-@ stub -arch=win64 LdrFindResourceEx_U
+@ stdcall -arch=win64 LdrFindResourceEx_U(long ptr ptr long ptr)
 @ stub -arch=win64 LdrResSearchResource
 @ stub -arch=win64 MmAddVerifierSpecialThunks
 @ stub -arch=win64 MmAllocateContiguousMemoryEx

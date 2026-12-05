@@ -1257,6 +1257,18 @@ IntSetOwner(HWND hWnd, HWND hWndNewOwner)
       goto Error;
    }
 
+   /* An owner above the window's thread or the caller would share its input queue with them,
+    * and a caller below the window may not change its owner */
+   if ((WndNewOwner &&
+        (!IntUipiIsThreadAllowed(Wnd->head.pti->ppi, WndNewOwner->head.pti, WndNewOwner) ||
+         !IntUipiIsThreadAllowed(((PTHREADINFO)PsGetCurrentThreadWin32Thread())->ppi, WndNewOwner->head.pti, WndNewOwner))) ||
+       !IntUipiIsThreadAllowed(((PTHREADINFO)PsGetCurrentThreadWin32Thread())->ppi, Wnd->head.pti, Wnd))
+   {
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      ret = NULL;
+      goto Error;
+   }
+
    /* if parent belongs to a different thread and the window isn't */
    /* top-level, attach the two threads */
    IntProcessOwnerSwap(Wnd, WndNewOwner, WndOldOwner);
@@ -1325,6 +1337,17 @@ co_IntSetParent(PWND Wnd, PWND WndNewParent)
       return NULL;
    }
 
+   /* A parent above the window's thread or the caller would share its input queue with them,
+    * and a caller below the window may not move it */
+   if ((!UserIsDesktopWindow(WndNewParent) && !UserIsMessageWindow(WndNewParent) &&
+        (!IntUipiIsThreadAllowed(Wnd->head.pti->ppi, WndNewParent->head.pti, WndNewParent) ||
+         !IntUipiIsThreadAllowed(((PTHREADINFO)PsGetCurrentThreadWin32Thread())->ppi, WndNewParent->head.pti, WndNewParent))) ||
+       !IntUipiIsThreadAllowed(((PTHREADINFO)PsGetCurrentThreadWin32Thread())->ppi, Wnd->head.pti, Wnd))
+   {
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      return NULL;
+   }
+
    /*
     * Windows hides the window first, then shows it again
     * including the WM_SHOWWINDOW messages and all
@@ -1355,7 +1378,10 @@ co_IntSetParent(PWND Wnd, PWND WndNewParent)
    WndSetParent(Wnd, WndNewParent);
    if (WndNewParent && !UserIsDesktopWindow(WndNewParent) && !UserIsMessageWindow(WndNewParent) &&
        WndNewParent->DpiHostingBehavior != DPI_HOSTING_BEHAVIOR_MIXED)
+   {
       Wnd->DpiContext = WndNewParent->DpiContext;
+      Wnd->Dpi = WndNewParent->Dpi;
+   }
 
    if (Wnd->style & WS_CHILD &&
        Wnd->spwndOwner &&
@@ -2180,6 +2206,11 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
       pWnd->DpiContext = pti->ppi->DpiContext;
    else
       pWnd->DpiContext = NTUSER_DPI_UNAWARE;
+   pWnd->Dpi = (gpsi && gpsi->dmLogPixels) ? gpsi->dmLogPixels : 96;
+   if (ParentWindow && !UserIsDesktopWindow(ParentWindow) && !UserIsMessageWindow(ParentWindow) &&
+       ParentWindow->DpiHostingBehavior != DPI_HOSTING_BEHAVIOR_MIXED)
+      pWnd->Dpi = ParentWindow->Dpi;
+   pWnd->NonClientDpiScaling = FALSE;
    pWnd->DpiHostingBehavior = pti->DpiHostingBehavior;
    WndSetLastActive(pWnd, pWnd);
    // Ramp up compatible version sets.
@@ -2461,6 +2492,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    PWND Window = NULL, ParentWindow = NULL, OwnerWindow;
    HWND hWnd, hWndParent, hWndOwner, hwndInsertAfter;
    PWINSTATION_OBJECT WinSta;
+   BOOL WinStaReferenced = FALSE;
    PCLS Class = NULL;
    UNICODE_STRING NVClassName;
    WCHAR NVClassBuffer[256 + 1];
@@ -2488,6 +2520,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    }
    WinSta = pti->rpdesk->rpwinstaParent;
    ObReferenceObjectByPointer(WinSta, KernelMode, ExWindowStationObjectType, 0);
+   WinStaReferenced = TRUE;
 
    pCsw = NULL;
    pCbtCreate = NULL;
@@ -2564,6 +2597,16 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
        }
     }
 
+   /* An owner or a parent above the creator would share its input queue with it */
+   if ((OwnerWindow && !IntUipiIsThreadAllowed(pti->ppi, OwnerWindow->head.pti, OwnerWindow)) ||
+       (ParentWindow && !UserIsDesktopWindow(ParentWindow) && !UserIsMessageWindow(ParentWindow) &&
+        !IntUipiIsThreadAllowed(pti->ppi, ParentWindow->head.pti, ParentWindow)))
+   {
+       EngSetLastError(ERROR_ACCESS_DENIED);
+       ParentWindow = NULL; /* not referenced yet, cleanup must not release it */
+       goto cleanup;
+   }
+
    /* Fix the position and the size of the window */
    if (ParentWindow)
    {
@@ -2592,6 +2635,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    UserRefObjectCo(Window, &Ref);
    UserDereferenceObject(Window);
    ObDereferenceObject(WinSta);
+   WinStaReferenced = FALSE;
 
    /* NCCREATE, WM_NCCALCSIZE and Hooks need the original values */
    Cs->lpszName = (LPCWSTR) WindowName;
@@ -2950,6 +2994,9 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    IntCompositionOnWindowCreate(Window);
 
 cleanup:
+   if (WinStaReferenced)
+      ObDereferenceObject(WinSta);
+
    if (!ret)
    {
        TRACE("co_UserCreateWindowEx(): Error Created window!\n");
@@ -4299,6 +4346,12 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
 
    UserRefObjectCo(Window, &Ref);
 
+   if (!IntUipiCheckWindowChange(Window))
+   {
+      OldValue = 0;
+      goto Exit;
+   }
+
    if ((INT)Index >= 0)
    {
       if ((Index + Size) > Window->cbwndExtra)
@@ -4993,7 +5046,7 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
 
    UserEnterExclusive();
 
-   if(!(Wnd = UserGetWindowObject(hWnd)))
+   if(!(Wnd = UserGetWindowObject(hWnd)) || !IntUipiCheckWindowChange(Wnd))
    {
       UserLeave();
       return FALSE;
