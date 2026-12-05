@@ -1034,19 +1034,18 @@ FormatWriteEmptyViewFile(_In_ PFormatContext Ctx,
 }
 
 /*
- * Records past $Extend up to NTFS_FIRST_USER_FILE_RECORD - 1 (23) are
- * reserved by NTFS. They are marked in use in the $MFT bitmap, so they must
- * be readable records; like the reserved records Windows creates they carry
- * only $STANDARD_INFORMATION and an empty $DATA and are linked into no
- * directory.
+ * Records past $Extend up to NTFS_LAST_RESERVED_FILE_RECORD (15) are
+ * reserved metadata records, marked in use in the $MFT bitmap; like the ones
+ * Windows creates they carry $STANDARD_INFORMATION and an empty $DATA and are
+ * linked into no directory.
  *
- * Reserving the whole range matters twice: readers hide records at or below
- * NTFS_LAST_RESERVED_FILE_RECORD from directory enumeration, so a user file
- * allocated there would be invisible; and Windows keeps 16 to 23 for its
- * own use, so a file there is a shape it never produces (Lab03 L2: user
- * files landed in records 0x16 and 0x17 of a fresh volume).
+ * Records 16 to 23 are free, as on a Windows-formatted volume: Windows chkdsk
+ * treats an in-use record there that no directory links as a lost file and
+ * reports the $MFT bitmap as incorrect. The record allocator never hands them
+ * out (it starts at NTFS_FIRST_USER_FILE_RECORD), which is what keeps user
+ * files out of that range (Lab03 L2).
  *
- * Everything above that gets a valid but free FILE header, which keeps the
+ * Every record from 16 on gets a valid but free FILE header, which keeps the
  * MFT uniformly parseable.
  */
 static NTSTATUS

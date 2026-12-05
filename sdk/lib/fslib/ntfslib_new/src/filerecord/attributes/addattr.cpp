@@ -1251,7 +1251,7 @@ FileRecord::InsertAttributeListEntry(
         NewEntry->NameLength =
             (UCHAR)NameLength;
         NewEntry->NameOffset =
-            NameLength != 0 ? 0x1a : 0;
+            0x1a;
         NewEntry->FirstVCN =
             TargetFirstVcn;
         OwnerFileReference =
@@ -2493,9 +2493,7 @@ FileRecord::CreateInitialAttributeList(_In_opt_ PAttribute GrowingData)
         Target->NameLength =
             (UCHAR)Source->NameLength;
         Target->NameOffset =
-            Source->NameLength != 0
-            ? 0x1a
-            : 0;
+            0x1a;
         Target->FirstVCN =
             Source->FirstVcn;
         Target->BaseFileRef =
@@ -3823,7 +3821,7 @@ FileRecord::ReplaceNonResidentMappingPairs(
                 NewEntry->NameLength =
                     (UCHAR)NameLength;
                 NewEntry->NameOffset =
-                    NameLength ? 0x1a : 0;
+                    0x1a;
                 NewEntry->FirstVCN =
                     Current->FirstVcn;
                 NewEntry->BaseFileRef =

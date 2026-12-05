@@ -192,6 +192,24 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_BINARY_DIR}/format_image_4kn.img" 64 4096 SECT4KN 4096
     )
 
+    find_program(PYTHON3_EXECUTABLE NAMES python3)
+    if(PYTHON3_EXECUTABLE)
+        add_test(
+            NAME ntfslib_linux_attrlist_name_offset
+            COMMAND /bin/sh
+                "${CMAKE_CURRENT_LIST_DIR}/tests/attrlist_name_offset_smoke.sh"
+                "$<TARGET_FILE:ntfslib_fuse>"
+                "${PYTHON3_EXECUTABLE}"
+        )
+        add_test(
+            NAME ntfslib_linux_format_reserved_records
+            COMMAND /bin/sh
+                "${CMAKE_CURRENT_LIST_DIR}/tests/format_reserved_records_smoke.sh"
+                "$<TARGET_FILE:ntfslib_fuse>"
+                "${PYTHON3_EXECUTABLE}"
+        )
+    endif()
+
     add_executable(ntfslib_posix_bench
         tests/posix_bench.cpp
     )
