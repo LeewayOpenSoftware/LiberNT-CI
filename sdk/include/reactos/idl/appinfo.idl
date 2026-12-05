@@ -17,14 +17,14 @@ typedef struct _APPINFO_LAUNCH_REQUEST
     [string] WCHAR *Desktop;
     DWORD dwCreationFlags;
     DWORD dwShowCmd;
-    DWORD_PTR hwndOwner;
+    unsigned __int3264 hwndOwner;   /* unsigned __int3264: same 4-byte wire on i386 and amd64 (cross-bitness NDR) */
     DWORD dwDesktopInherited;
 } APPINFO_LAUNCH_REQUEST, *PAPPINFO_LAUNCH_REQUEST;
 
 typedef struct _APPINFO_LAUNCH_RESPONSE
 {
-    DWORD_PTR hProcess;
-    DWORD_PTR hThread;
+    unsigned __int3264 hProcess;    /* unsigned __int3264: same 4-byte wire on i386 and amd64 (cross-bitness NDR) */
+    unsigned __int3264 hThread;
     DWORD dwProcessId;
     DWORD dwThreadId;
     DWORD dwError;
@@ -37,7 +37,7 @@ typedef struct _APPINFO_CLASS_REQUEST
     GUID Clsid;
     DWORD Level;                /* APPINFO_LEVEL_* */
     DWORD ClsCtx;               /* CLSCTX_LOCAL_SERVER and the bitness flags only */
-    DWORD_PTR hwndOwner;
+    unsigned __int3264 hwndOwner;   /* 4 bytes on the wire, pointer-sized in memory (see APPINFO_LAUNCH_REQUEST) */
     [string] WCHAR *Desktop;
 } APPINFO_CLASS_REQUEST, *PAPPINFO_CLASS_REQUEST;
 
