@@ -2165,8 +2165,6 @@ Volume::AssignSecurityId(
         /* CopyData counts Length down to the bytes still requested. */
         ULONG Remaining = Needed;
 
-        /* The duplicate lands at or past the old end, so saving the
-         * primary overwrite range alone is sufficient. */
         ASSERT(Location.Offset + NTFS_SDS_DUPLICATE_OFFSET >= SdsSize);
 
         Saved = new(PagedPool, TAG_NTFS) UCHAR[Needed];
