@@ -31,6 +31,7 @@ namespace
 {
 
 const ULONGLONG ImageBytes = 32ULL * 1024 * 1024;
+const ULONGLONG SdsDuplicateOffset = 0x40000;
 const ULONG SecureRecordNumber = 9;
 const ULONG WarmupAssigns = 40;
 
@@ -100,6 +101,7 @@ struct StreamInfo
     std::vector<StreamExtent> Extents;
     std::vector<Run> Runs;
     std::vector<UCHAR> RootValue;
+    std::vector<UCHAR> Bitmap;
 };
 
 struct SecureLayout
@@ -111,6 +113,7 @@ struct SecureLayout
     StreamInfo Sds;
     StreamInfo Sii;
     StreamInfo Sdh;
+    std::vector<UCHAR> VolumeBitmap;
     bool HasAttributeList = false;
 };
 
@@ -261,6 +264,20 @@ ParseSecureAttributes(const std::vector<UCHAR>& Record, SecureLayout* Layout)
             Layout->Sdh.RootValue.assign(Attr + ValueOffset,
                                          Attr + ValueOffset + ValueLength);
         }
+        else if (Type == 0xB0 && !NonResident && StreamNameIs(Attr, L"$SII"))
+        {
+            ULONG ValueLength = (ULONG)ReadU64(Attr + 0x10) & 0xFFFFFFFF;
+            ULONG ValueOffset = ReadU16(Attr + 0x14);
+            Layout->Sii.Bitmap.assign(Attr + ValueOffset,
+                                      Attr + ValueOffset + ValueLength);
+        }
+        else if (Type == 0xB0 && !NonResident && StreamNameIs(Attr, L"$SDH"))
+        {
+            ULONG ValueLength = (ULONG)ReadU64(Attr + 0x10) & 0xFFFFFFFF;
+            ULONG ValueOffset = ReadU16(Attr + 0x14);
+            Layout->Sdh.Bitmap.assign(Attr + ValueOffset,
+                                      Attr + ValueOffset + ValueLength);
+        }
         else if (NonResident &&
                  ((Type == 0x80 && StreamNameIs(Attr, L"$SDS")) ||
                   (Type == 0xA0 && StreamNameIs(Attr, L"$SII")) ||
@@ -382,7 +399,54 @@ LoadSecureLayout(int Fd, SecureLayout* Layout)
     FinalizeStream(&Layout->Sds);
     FinalizeStream(&Layout->Sii);
     FinalizeStream(&Layout->Sdh);
-    return true;
+
+    std::vector<UCHAR> BitmapRecord(Layout->RecordBytes);
+    if (!ReadAt(Fd, Layout->MftOffset + 6 * Layout->RecordBytes,
+                BitmapRecord.data(), BitmapRecord.size()) ||
+        !FixupRecord(&BitmapRecord))
+    {
+        return false;
+    }
+    ULONG AttrOffset = ReadU16(BitmapRecord.data() + 0x14);
+    while (AttrOffset + 8 < BitmapRecord.size())
+    {
+        const UCHAR* Attr = BitmapRecord.data() + AttrOffset;
+        ULONG Type = (ULONG)ReadU64(Attr) & 0xFFFFFFFF;
+        ULONG Length = ReadU16(Attr + 4);
+        if (Type == 0xFFFFFFFF)
+            break;
+        if (Length < 0x18 || AttrOffset + Length > BitmapRecord.size())
+            return false;
+        if (Type == 0x80 && Attr[9] == 0)
+        {
+            if (!Attr[8])
+            {
+                ULONG ValueLength = (ULONG)ReadU64(Attr + 0x10) & 0xFFFFFFFF;
+                ULONG ValueOffset = ReadU16(Attr + 0x14);
+                Layout->VolumeBitmap.assign(Attr + ValueOffset,
+                                            Attr + ValueOffset + ValueLength);
+            }
+            else
+            {
+                StreamInfo BitmapStream;
+                StreamExtent Extent;
+                Extent.StartVcn = ReadU64(Attr + 0x10);
+                BitmapStream.DataSize = ReadU64(Attr + 0x30);
+                if (!DecodeRuns(Attr + ReadU16(Attr + 0x20),
+                                Attr + Length, &Extent.Runs))
+                {
+                    return false;
+                }
+                BitmapStream.Extents.push_back(Extent);
+                FinalizeStream(&BitmapStream);
+                if (!ReadStream(Fd, *Layout, BitmapStream, &Layout->VolumeBitmap))
+                    return false;
+            }
+            break;
+        }
+        AttrOffset += Length;
+    }
+    return Layout->VolumeBitmap.empty() ? false : true;
 }
 
 bool
@@ -439,6 +503,9 @@ struct Snapshot
     std::vector<UCHAR> Sdh;
     std::vector<UCHAR> SiiRoot;
     std::vector<UCHAR> SdhRoot;
+    std::vector<UCHAR> SiiBits;
+    std::vector<UCHAR> SdhBits;
+    std::vector<UCHAR> VolumeBitmap;
 };
 
 bool
@@ -454,6 +521,9 @@ TakeSnapshot(int Fd, Snapshot* Snap)
     Snap->SdhSize = Layout.Sdh.DataSize;
     Snap->SiiRoot = Layout.Sii.RootValue;
     Snap->SdhRoot = Layout.Sdh.RootValue;
+    Snap->SiiBits = Layout.Sii.Bitmap;
+    Snap->SdhBits = Layout.Sdh.Bitmap;
+    Snap->VolumeBitmap = Layout.VolumeBitmap;
     return ReadStream(Fd, Layout, Layout.Sds, &Snap->Sds) &&
            ReadStream(Fd, Layout, Layout.Sii, &Snap->Sii) &&
            ReadStream(Fd, Layout, Layout.Sdh, &Snap->Sdh);
@@ -545,6 +615,9 @@ CompareSnapshot(int Fd, const Snapshot& Snap)
     Ok &= MatchesIndex("$SDH", Now.Sdh, Snap.Sdh);
     Ok &= Matches("$SII root", Now.SiiRoot, Snap.SiiRoot);
     Ok &= Matches("$SDH root", Now.SdhRoot, Snap.SdhRoot);
+    Ok &= Matches("$SII bitmap", Now.SiiBits, Snap.SiiBits);
+    Ok &= Matches("$SDH bitmap", Now.SdhBits, Snap.SdhBits);
+    Ok &= Matches("volume bitmap", Now.VolumeBitmap, Snap.VolumeBitmap);
     return Ok;
 }
 
@@ -720,39 +793,53 @@ main(int argc, char** argv)
         const char* Name;
         ULONGLONG Offset;
         ULONGLONG Length;
-    } Points[3];
+    } Points[4];
 
-    /* The duplicate mirror appends at the current stream size, so the next
-     * duplicate write lands in the cluster holding that offset. */
-    Points[0].Name = "$SDS duplicate write";
-    if (!MapStreamOffset(Layout.Sds, Layout.ClusterBytes,
-                         Before.SdsSize - 1, &Points[0].Offset))
+    /* The primary record appends where the mirror half begins, so the next
+     * primary write lands in the cluster holding that stream offset. */
+    Points[0].Name = "$SDS primary write";
+    if (Before.SdsSize <= SdsDuplicateOffset ||
+        Before.SdsSize % Layout.ClusterBytes == 0)
     {
-        std::printf("cannot map the $SDS duplicate region\n");
+        std::printf("unexpected $SDS layout; cannot arm the primary\n");
+        return 1;
+    }
+    if (!MapStreamOffset(Layout.Sds, Layout.ClusterBytes,
+                         Before.SdsSize - SdsDuplicateOffset,
+                         &Points[0].Offset))
+    {
+        std::printf("cannot map the $SDS primary region\n");
         return 1;
     }
     Points[0].Offset -= Points[0].Offset % Layout.ClusterBytes;
     Points[0].Length = Layout.ClusterBytes;
-    if (Before.SdsSize % Layout.ClusterBytes == 0)
+
+    /* The duplicate mirror appends at the current stream size, so the next
+     * duplicate write lands in the cluster holding that offset. */
+    Points[1].Name = "$SDS duplicate write";
+    if (!MapStreamOffset(Layout.Sds, Layout.ClusterBytes,
+                         Before.SdsSize - 1, &Points[1].Offset))
     {
-        std::printf("$SDS ends on a cluster boundary; cannot arm the mirror\n");
+        std::printf("cannot map the $SDS duplicate region\n");
         return 1;
     }
+    Points[1].Offset -= Points[1].Offset % Layout.ClusterBytes;
+    Points[1].Length = Layout.ClusterBytes;
 
-    Points[1].Name = "$SII insert";
-    Points[1].Offset = Layout.Sii.Runs[0].Lcn * Layout.ClusterBytes;
-    Points[1].Length = Layout.Sii.Runs[0].Clusters * Layout.ClusterBytes;
+    Points[2].Name = "$SII insert";
+    Points[2].Offset = Layout.Sii.Runs[0].Lcn * Layout.ClusterBytes;
+    Points[2].Length = Layout.Sii.Runs[0].Clusters * Layout.ClusterBytes;
 
-    Points[2].Name = "$SDH insert";
-    Points[2].Offset = Layout.Sdh.Runs[0].Lcn * Layout.ClusterBytes;
-    Points[2].Length = Layout.Sdh.Runs[0].Clusters * Layout.ClusterBytes;
+    Points[3].Name = "$SDH insert";
+    Points[3].Offset = Layout.Sdh.Runs[0].Lcn * Layout.ClusterBytes;
+    Points[3].Length = Layout.Sdh.Runs[0].Clusters * Layout.ClusterBytes;
 
-    for (ULONG I = 0; I < 3; I++)
+    for (ULONG I = 0; I < 4; I++)
         std::printf("window %s: [%llx, %llx)\n", Points[I].Name,
                     (unsigned long long)Points[I].Offset,
                     (unsigned long long)(Points[I].Offset + Points[I].Length));
 
-    for (ULONG I = 0; I < 3; I++)
+    for (ULONG I = 0; I < 4; I++)
     {
         UCHAR Descriptor[512];
         ULONG Length = 0;
