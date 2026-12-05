@@ -61,14 +61,13 @@ InitializeFileRecordBuffer(
 
     if (!DiskVolume || !File || !File->Data ||
         FileRecordSize < sizeof(FileRecordHeader) ||
-        DiskVolume->BytesPerSector == 0 ||
-        FileRecordSize % DiskVolume->BytesPerSector != 0)
+        FileRecordSize % NTFS_USA_STRIDE != 0)
     {
         return STATUS_INVALID_PARAMETER;
     }
 
     UsaCount =
-        FileRecordSize / DiskVolume->BytesPerSector + 1;
+        FileRecordSize / NTFS_USA_STRIDE + 1;
     if (UsaCount > MAXUSHORT ||
         UsaCount >
             (MAXULONG -

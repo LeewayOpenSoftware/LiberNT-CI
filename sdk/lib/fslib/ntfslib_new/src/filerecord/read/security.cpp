@@ -1004,8 +1004,7 @@ FindSecurityDescriptorLocation(
             reinterpret_cast<PIndexBuffer>(IndexBufferData);
         Status = NtfsApplyFixup(
             &NodeBuffer->RecordHeader,
-            IndexRecordSize,
-            DiskVolume->BytesPerSector);
+            IndexRecordSize);
         if (!NT_SUCCESS(Status) ||
             RtlCompareMemory(NodeBuffer->RecordHeader.TypeID,
                              "INDX",
@@ -1571,7 +1570,6 @@ LoadSecureIndex(
 
 static NTSTATUS
 ReadSecureIndexNode(
-    _In_ PVolume DiskVolume,
     _In_ PNTFS_SECURE_INDEX Index,
     _In_ ULONGLONG Vcn,
     _Out_writes_bytes_(Index->RecordSize) PUCHAR Buffer)
@@ -1629,8 +1627,7 @@ ReadSecureIndexNode(
     NodeBuffer = reinterpret_cast<PIndexBuffer>(Buffer);
     Status = NtfsApplyFixup(
         &NodeBuffer->RecordHeader,
-        Index->RecordSize,
-        DiskVolume->BytesPerSector);
+        Index->RecordSize);
     if (!NT_SUCCESS(Status) ||
         RtlCompareMemory(NodeBuffer->RecordHeader.TypeID,
                          "INDX",
@@ -1752,9 +1749,7 @@ FindSecurityByHashInNode(
                     goto Done;
                 }
             }
-            Status = ReadSecureIndexNode(
-                DiskVolume,
-                Index,
+            Status = ReadSecureIndexNode(Index,
                 ReadUnalignedU64(reinterpret_cast<PUCHAR>(Entry) +
                                  Entry->EntryLength - sizeof(ULONGLONG)),
                 NodeData);
@@ -1836,6 +1831,8 @@ FindLastSecurityLocation(
     _Out_ PNTFS_SECURITY_LOCATION Last,
     _Out_ PBOOLEAN Found)
 {
+    UNREFERENCED_PARAMETER(DiskVolume);
+
     PIndexNodeHeader Header = RootHeader;
     ULONG HeaderBytes = RootHeaderBytes;
     PUCHAR NodeData = NULL;
@@ -1909,7 +1906,7 @@ FindLastSecurityLocation(
                 break;
             }
         }
-        Status = ReadSecureIndexNode(DiskVolume, Index, ChildVcn, NodeData);
+        Status = ReadSecureIndexNode(Index, ChildVcn, NodeData);
         if (!NT_SUCCESS(Status))
             break;
         Header = &reinterpret_cast<PIndexBuffer>(NodeData)->IndexHeader;

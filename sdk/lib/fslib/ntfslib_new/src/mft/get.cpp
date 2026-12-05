@@ -15,8 +15,7 @@
 
 static BOOLEAN
 IsFileRecordHeaderValid(_In_ PFileRecord File,
-                        _In_ ULONG FileRecordSize,
-                        _In_ ULONG BytesPerSector)
+                        _In_ ULONG FileRecordSize)
 {
     PFileRecordHeader Header = File->Header;
     ULONG UsaSize;
@@ -27,10 +26,10 @@ IsFileRecordHeaderValid(_In_ PFileRecord File,
         Header->ActualSize < sizeof(FileRecordHeader) ||
         Header->AttributeOffset < sizeof(FileRecordHeader) ||
         (Header->AttributeOffset & 7) != 0 ||
-        Header->AllocatedSize < BytesPerSector ||
-        (Header->AllocatedSize % BytesPerSector) != 0 ||
+        Header->AllocatedSize < NTFS_USA_STRIDE ||
+        (Header->AllocatedSize % NTFS_USA_STRIDE) != 0 ||
         Header->Header.SizeOfUpdateSequence !=
-            Header->AllocatedSize / BytesPerSector + 1)
+            Header->AllocatedSize / NTFS_USA_STRIDE + 1)
     {
         return FALSE;
     }
@@ -189,8 +188,7 @@ FileCheck:
     if (!NT_SUCCESS(Status) ||
         RtlCompareMemory((*File)->Header->Header.TypeID, "FILE", 4) != 4 ||
         !IsFileRecordHeaderValid(*File,
-                                 FileRecordSize,
-                                 DiskVolume->BytesPerSector))
+                                 FileRecordSize))
     {
         DPRINT1("Failed to get file %ld from MFT!\n", FileRecordNumber);
         delete *File;
@@ -433,8 +431,7 @@ MasterFileTable::GetFileRecordFromMFTMirr(_In_   ULONG FileRecordNumber,
     if (!NT_SUCCESS(Status) ||
         RtlCompareMemory((*File)->Header->Header.TypeID, "FILE", 4) != 4 ||
         !IsFileRecordHeaderValid(*File,
-                                 FileRecordSize,
-                                 DiskVolume->BytesPerSector))
+                                 FileRecordSize))
     {
         DPRINT1("Failed to get file %ld from MFT Mirror!\n", FileRecordNumber);
         goto Failed;

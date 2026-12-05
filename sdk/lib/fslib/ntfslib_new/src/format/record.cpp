@@ -61,7 +61,7 @@ FormatBeginRecord(_In_ PFormatContext Ctx,
                   _In_ USHORT Flags)
 {
     PFileRecordHeader Header = (PFileRecordHeader)Ctx->RecordBuffer;
-    USHORT UsaCount = (USHORT)(Ctx->MftRecordSize / Ctx->BytesPerSector + 1);
+    USHORT UsaCount = (USHORT)(Ctx->MftRecordSize / NTFS_USA_STRIDE + 1);
 
     RtlZeroMemory(Ctx->RecordBuffer, Ctx->MftRecordSize);
 
@@ -239,27 +239,23 @@ FormatAddNonResident(_In_ PFormatContext Ctx,
  * nothing from the environment-bound part of the library.
  */
 void
-FormatCommitFixupBuffer(_In_ PFormatContext Ctx,
-                        _Inout_ PUCHAR Buffer,
-                        _In_ ULONG Size)
+FormatCommitFixupBuffer(_Inout_ PUCHAR Buffer)
 {
     PNTFSRecordHeader Header = (PNTFSRecordHeader)Buffer;
     PUSHORT Usa = (PUSHORT)(Buffer + Header->UpdateSequenceOffset);
     PUSHORT SectorTail;
     ULONG Index;
 
-    UNREFERENCED_PARAMETER(Size);
-
     /* A fresh record starts at update sequence number 1. */
     Usa[0] = 1;
 
-    SectorTail = (PUSHORT)(Buffer + Ctx->BytesPerSector - sizeof(USHORT));
+    SectorTail = (PUSHORT)(Buffer + NTFS_USA_STRIDE - sizeof(USHORT));
 
     for (Index = 1; Index < Header->SizeOfUpdateSequence; Index++)
     {
         Usa[Index] = *SectorTail;
         *SectorTail = Usa[0];
-        SectorTail = (PUSHORT)((PUCHAR)SectorTail + Ctx->BytesPerSector);
+        SectorTail = (PUSHORT)((PUCHAR)SectorTail + NTFS_USA_STRIDE);
     }
 }
 
@@ -280,7 +276,7 @@ FormatEndRecord(_In_ PFormatContext Ctx)
     Header->ActualSize = Ctx->RecordOffset;
     Header->NextAttributeID = Ctx->NextAttributeId;
 
-    FormatCommitFixupBuffer(Ctx, Ctx->RecordBuffer, Ctx->MftRecordSize);
+    FormatCommitFixupBuffer(Ctx->RecordBuffer);
 
     return STATUS_SUCCESS;
 }

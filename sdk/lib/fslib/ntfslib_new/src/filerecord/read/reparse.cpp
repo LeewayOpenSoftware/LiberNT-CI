@@ -491,8 +491,7 @@ NtfsNextReparseIndexEntry(
 
             Node = reinterpret_cast<PIndexBuffer>(RecordData);
             Status = NtfsApplyFixup(&Node->RecordHeader,
-                                    IndexRecordSize,
-                                    DiskVolume->BytesPerSector);
+                                    IndexRecordSize);
             if (!NT_SUCCESS(Status) ||
                 RtlCompareMemory(Node->RecordHeader.TypeID, "INDX", 4) != 4)
             {

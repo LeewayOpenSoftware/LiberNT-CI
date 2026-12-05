@@ -292,8 +292,7 @@ Directory::FindNextFile(_In_  PFileRecord File,
 
             NodeBuffer = (PIndexBuffer)IndexBufferData;
             Status = NtfsApplyFixup(&NodeBuffer->RecordHeader,
-                                    IndexRecordSize,
-                                    DiskVolume->BytesPerSector);
+                                    IndexRecordSize);
             if (!NT_SUCCESS(Status) ||
                 RtlCompareMemory(NodeBuffer->RecordHeader.TypeID,
                                  "INDX",

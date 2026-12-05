@@ -18,14 +18,13 @@
 
 static NTSTATUS
 ValidateFixup(_In_ PNTFSRecordHeader Header,
-              _In_ ULONG RecordSize,
-              _In_ ULONG BytesPerSector)
+              _In_ ULONG RecordSize)
 {
     ULONG UsaSize = Header->SizeOfUpdateSequence * sizeof(USHORT);
 
-    if (RecordSize < BytesPerSector ||
-        (RecordSize % BytesPerSector) != 0 ||
-        Header->SizeOfUpdateSequence != RecordSize / BytesPerSector + 1 ||
+    if (RecordSize < NTFS_USA_STRIDE ||
+        (RecordSize % NTFS_USA_STRIDE) != 0 ||
+        Header->SizeOfUpdateSequence != RecordSize / NTFS_USA_STRIDE + 1 ||
         Header->UpdateSequenceOffset > RecordSize ||
         UsaSize > RecordSize - Header->UpdateSequenceOffset)
     {
@@ -37,10 +36,9 @@ ValidateFixup(_In_ PNTFSRecordHeader Header,
 
 NTSTATUS
 NtfsApplyFixup(_Inout_ PNTFSRecordHeader Header,
-               _In_ ULONG RecordSize,
-               _In_ ULONG BytesPerSector)
+               _In_ ULONG RecordSize)
 {
-    NTSTATUS Status = ValidateFixup(Header, RecordSize, BytesPerSector);
+    NTSTATUS Status = ValidateFixup(Header, RecordSize);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -48,7 +46,7 @@ NtfsApplyFixup(_Inout_ PNTFSRecordHeader Header,
         reinterpret_cast<PUCHAR>(Header) + Header->UpdateSequenceOffset);
     PUSHORT SectorTail = reinterpret_cast<PUSHORT>(
         reinterpret_cast<PUCHAR>(Header) +
-        BytesPerSector - sizeof(USHORT));
+        NTFS_USA_STRIDE - sizeof(USHORT));
 
     for (ULONG Index = 1;
          Index < Header->SizeOfUpdateSequence;
@@ -64,7 +62,7 @@ NtfsApplyFixup(_Inout_ PNTFSRecordHeader Header,
 
         *SectorTail = Usa[Index];
         SectorTail = reinterpret_cast<PUSHORT>(
-            reinterpret_cast<PUCHAR>(SectorTail) + BytesPerSector);
+            reinterpret_cast<PUCHAR>(SectorTail) + NTFS_USA_STRIDE);
     }
 
     return STATUS_SUCCESS;
@@ -72,10 +70,9 @@ NtfsApplyFixup(_Inout_ PNTFSRecordHeader Header,
 
 NTSTATUS
 NtfsCommitFixup(_Inout_ PNTFSRecordHeader Header,
-                _In_ ULONG RecordSize,
-                _In_ ULONG BytesPerSector)
+                _In_ ULONG RecordSize)
 {
-    NTSTATUS Status = ValidateFixup(Header, RecordSize, BytesPerSector);
+    NTSTATUS Status = ValidateFixup(Header, RecordSize);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -83,7 +80,7 @@ NtfsCommitFixup(_Inout_ PNTFSRecordHeader Header,
         reinterpret_cast<PUCHAR>(Header) + Header->UpdateSequenceOffset);
     PUSHORT SectorTail = reinterpret_cast<PUSHORT>(
         reinterpret_cast<PUCHAR>(Header) +
-        BytesPerSector - sizeof(USHORT));
+        NTFS_USA_STRIDE - sizeof(USHORT));
 
     Usa[0]++;
     if (Usa[0] == 0)
@@ -96,7 +93,7 @@ NtfsCommitFixup(_Inout_ PNTFSRecordHeader Header,
         Usa[Index] = *SectorTail;
         *SectorTail = Usa[0];
         SectorTail = reinterpret_cast<PUSHORT>(
-            reinterpret_cast<PUCHAR>(SectorTail) + BytesPerSector);
+            reinterpret_cast<PUCHAR>(SectorTail) + NTFS_USA_STRIDE);
     }
 
     return STATUS_SUCCESS;
@@ -106,14 +103,12 @@ NTSTATUS
 FileRecord::CommitFixup()
 {
     return NtfsCommitFixup(&Header->Header,
-                           Header->AllocatedSize,
-                           DiskVolume->BytesPerSector);
+                           Header->AllocatedSize);
 }
 
 NTSTATUS
 FileRecord::ApplyFixup()
 {
     return NtfsApplyFixup(&Header->Header,
-                          Header->AllocatedSize,
-                          DiskVolume->BytesPerSector);
+                          Header->AllocatedSize);
 }
