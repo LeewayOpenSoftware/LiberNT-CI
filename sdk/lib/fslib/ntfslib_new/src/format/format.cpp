@@ -15,6 +15,9 @@ FormatWriteAt(_In_ PFormatContext Ctx,
               _In_ ULONG Length,
               _In_ const void* Buffer)
 {
+    if (((Offset | Length) & (Ctx->BytesPerSector - 1)) != 0)
+        return STATUS_INVALID_PARAMETER;
+
     return Ctx->Params->Write(Ctx->Params->IoContext, Offset, Length, Buffer);
 }
 
@@ -476,6 +479,18 @@ NtfsVolumeFormat(_In_ const NtfsFormatParameters* Parameters)
         goto Cleanup;
     }
 
+    if (Ctx.MftRecordSize < Ctx.BytesPerSector)
+    {
+        Ctx.MftShadow = (PUCHAR)Parameters->Allocate(Parameters->IoContext,
+                                                     (ULONG)Ctx.MftDataSize);
+        if (!Ctx.MftShadow)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Cleanup;
+        }
+        RtlZeroMemory(Ctx.MftShadow, (SIZE_T)Ctx.MftDataSize);
+    }
+
     if (!FormatReportProgress(&Ctx, 0))
     {
         Status = STATUS_CANCELLED;
@@ -511,6 +526,8 @@ Cleanup:
         Parameters->Free(Parameters->IoContext, Ctx.RecordBuffer);
     if (Ctx.TransferBuffer)
         Parameters->Free(Parameters->IoContext, Ctx.TransferBuffer);
+    if (Ctx.MftShadow)
+        Parameters->Free(Parameters->IoContext, Ctx.MftShadow);
 
     return Status;
 }

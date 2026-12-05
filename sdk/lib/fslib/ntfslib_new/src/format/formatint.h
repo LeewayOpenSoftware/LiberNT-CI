@@ -138,6 +138,7 @@ typedef struct FormatContext
     ULONGLONG SecureSdsDataSize;
 
     PUCHAR RecordBuffer;        /* one MFT record */
+    PUCHAR MftShadow;
     PUCHAR TransferBuffer;      /* bulk fill buffer */
     ULONG TransferSize;
 
