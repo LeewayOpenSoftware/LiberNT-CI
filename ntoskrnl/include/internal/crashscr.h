@@ -127,6 +127,31 @@ typedef const KI_CRASH_REPORT *PCKI_CRASH_REPORT;
 
 extern KI_CRASH_REPORT KiCrashReport;
 extern KI_CRASH_PROFILE KiCrashProfile;
+extern KI_CRASH_TIER KiCrashTierCeiling;
+extern BOOLEAN KiCrashTierForced;
+extern ULONG64 KiCrashBootNonce;
+extern ULONG KiCrashLbiBuild;
+
+FORCEINLINE
+ULONG
+KiCrashIncidentTag(
+    _In_ ULONG64 Hash)
+{
+    return (ULONG)((Hash ^ (Hash >> 16) ^ (Hash >> 32) ^ (Hash >> 48)) & 0xFFFF);
+}
+
+FORCEINLINE
+ULONG
+KiCrashIncidentBuild(
+    _In_ const KI_CRASH_REPORT *Report)
+{
+    return Report->LbiRevision ? Report->LbiRevision : Report->BuildNumber;
+}
+
+PCSTR
+NTAPI
+KiCrashTierName(
+    _In_ KI_CRASH_TIER Tier);
 
 typedef enum _KI_CRASH_SURFACE_KIND
 {

@@ -1408,6 +1408,9 @@ KiCrashDrawFrame(VOID)
         return KiCrashTierSerialOnly;
     if (KiCrashProfile.Mode == KiCrashModeText)
         return KiCrashTierG3;
+    /* TODO: developer layout in KiCrashRenderFrame (parameters, incident); until then G3 shows the parameters */
+    if (KiCrashProfile.Mode == KiCrashModeDeveloper)
+        return KiCrashTierG3;
     if (!VidQueryCrashSurface(&VidSurface))
         return KiCrashTierG3;
 
@@ -1466,6 +1469,39 @@ KiCrashFallbackScreen(
                        (PVOID)KiBugCheckData[4]);
     InbvDisplayString(Line);
     InbvDisplayString(NestedLine);
+}
+
+static
+ULONG64
+KiCrashFnv1a64(
+    _In_ ULONG64 Hash,
+    _In_ ULONG64 Value)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < sizeof(Value); Index++)
+    {
+        Hash ^= (UCHAR)(Value >> (Index * 8));
+        Hash *= 0x100000001B3ULL;
+    }
+
+    return Hash;
+}
+
+static
+ULONG64
+KiCrashIncidentHash(
+    _In_ ULONG64 BootNonce,
+    _In_ ULONG64 Tick,
+    _In_ ULONG BugCheckCode,
+    _In_ ULONG_PTR Parameter1)
+{
+    ULONG64 Hash = 0xCBF29CE484222325ULL;
+
+    Hash = KiCrashFnv1a64(Hash, BootNonce);
+    Hash = KiCrashFnv1a64(Hash, Tick);
+    Hash = KiCrashFnv1a64(Hash, BugCheckCode);
+    return KiCrashFnv1a64(Hash, (ULONG64)Parameter1);
 }
 
 static
@@ -1534,9 +1570,12 @@ KiBuildCrashReport(
     Report->Context = Context;
 
     Report->BuildNumber = NtBuildNumber & 0xFFFF;
-    /* TODO: LbiRevision from the build identity once the kernel carries it */
+    Report->LbiRevision = KiCrashLbiBuild;
     Report->Architecture = IMAGE_FILE_MACHINE_NATIVE;
-    /* TODO: IncidentHash from code, module and backtrace (S6) */
+    Report->IncidentHash = KiCrashIncidentHash(KiCrashBootNonce,
+                                               KeQueryInterruptTime(),
+                                               Report->BugCheckCode,
+                                               Report->Parameters[0]);
     Report->Dump.State = KiCrashDumpPreparing;
 
     KiCrashProfile.Mode = (KI_CRASH_MODE)KiCrashScreenMode;
@@ -1545,6 +1584,8 @@ KiBuildCrashReport(
                            KiCrashStyleOrosiBlue;
     KiCrashProfile.Language = (KI_CRASH_LANGUAGE)KiCrashScreenLang;
     KiCrashProfile.Flags = 0;
+    if (KiCrashTierForced)
+        KiCrashProfile.Flags = KI_CRASH_PROFILE_FORCE_TIER | (ULONG)KiCrashTierCeiling;
 }
 
 VOID
@@ -1559,7 +1600,9 @@ KiDisplayBlueScreen(IN ULONG MessageId,
     ULONG BugCheckCode = (ULONG)KiBugCheckData[0];
     BOOLEAN Enable = TRUE;
     CHAR AnsiName[107];
+    CHAR IncidentLine[224];
     VID_DISPLAY_INFO DisplayInfo;
+    KI_CRASH_TIER Tier = KiCrashTierG3;
 
     /* Enable headless support for bugcheck */
     HeadlessDispatch(HeadlessCmdStartBugCheck,
@@ -1571,8 +1614,13 @@ KiDisplayBlueScreen(IN ULONG MessageId,
                      &BugCheckCode, sizeof(BugCheckCode),
                      NULL, NULL);
 
+    if (KiCrashTierForced && KiCrashTierCeiling == KiCrashTierSerialOnly)
+    {
+        Tier = KiCrashTierSerialOnly;
+        InbvSuppressScreenText(TRUE);
+    }
     /* Check if bootvid is installed */
-    if (InbvIsBootDriverInstalled())
+    else if (InbvIsBootDriverInstalled())
     {
         InbvQueryDisplayInfo(&DisplayInfo);
 
@@ -1593,7 +1641,8 @@ KiDisplayBlueScreen(IN ULONG MessageId,
             InbvAcquireDisplayOwnership();
             InbvResetDisplay();
 
-            if (KiCrashDrawFrame() != KiCrashTierG3)
+            Tier = KiCrashDrawFrame();
+            if (Tier != KiCrashTierG3)
             {
                 InbvInstallDisplayStringFilter(NULL);
                 InbvSuppressScreenText(TRUE);
@@ -1614,6 +1663,26 @@ KiDisplayBlueScreen(IN ULONG MessageId,
             }
         }
     }
+
+    RtlStringCbPrintfA(AnsiName,
+                       sizeof(AnsiName),
+                       "Crash screen tier: %s (%s)\r\n",
+                       KiCrashTierName(Tier),
+                       KiCrashTierForced ? "forced" : "auto");
+    KiLogBugCheckString(AnsiName);
+
+    RtlStringCbPrintfA(IncidentLine,
+                       sizeof(IncidentLine),
+                       "*** INCIDENT OR-%lu-%04lX BUGCHECK 0x%08lX (0x%p, 0x%p, 0x%p, 0x%p) MODULE %s\r\n",
+                       KiCrashIncidentBuild(&KiCrashReport),
+                       KiCrashIncidentTag(KiCrashReport.IncidentHash),
+                       BugCheckCode,
+                       (PVOID)KiBugCheckData[1],
+                       (PVOID)KiBugCheckData[2],
+                       (PVOID)KiBugCheckData[3],
+                       (PVOID)KiBugCheckData[4],
+                       KiCrashReport.ModuleName);
+    KiLogBugCheckString(IncidentLine);
 
     /* Check if this is a hard error */
     if (IsHardError)
@@ -1666,6 +1735,14 @@ KiDisplayBlueScreen(IN ULONG MessageId,
                        (PVOID)KiBugCheckData[2],
                        (PVOID)KiBugCheckData[3],
                        (PVOID)KiBugCheckData[4]);
+    KiDisplayAndLogBugCheckString(AnsiName);
+
+    RtlStringCbPrintfA(AnsiName,
+                       sizeof(AnsiName),
+                       "Incident ID: OR-%lu-%04lX (%016I64X)\r\n\r\n",
+                       KiCrashIncidentBuild(&KiCrashReport),
+                       KiCrashIncidentTag(KiCrashReport.IncidentHash),
+                       KiCrashReport.IncidentHash);
     KiDisplayAndLogBugCheckString(AnsiName);
 
     KiDisplayBugCheckRegisters(TrapFrame, Context);

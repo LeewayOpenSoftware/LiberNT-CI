@@ -6,6 +6,7 @@
  */
 
 #include <ntoskrnl.h>
+#include <reactos/buildno.h>
 #include "crashpres.h"
 #include "crashstr.h"
 
@@ -352,7 +353,7 @@ CrFmtIncident(
     if (i < Cch - 6)
     {
         Buf[i++] = L'-';
-        CrFmtHex(&Buf[i], Cch - i, (ULONG)(Hash & 0xFFFF), 4, FALSE);
+        CrFmtHex(&Buf[i], Cch - i, KiCrashIncidentTag(Hash), 4, FALSE);
     }
 }
 
@@ -425,6 +426,34 @@ CrDumpView(
 
 static
 VOID
+CrDrawThickLine(
+    _In_ PCKI_CRASH_SURFACE S,
+    _In_ LONG X0,
+    _In_ LONG Y0,
+    _In_ LONG X1,
+    _In_ LONG Y1,
+    _In_ LONG Width,
+    _In_ ULONG Color)
+{
+    LONG dx = X1 - X0, dy = Y1 - Y0;
+    LONG steps = max(dx < 0 ? -dx : dx, dy < 0 ? -dy : dy);
+    LONG i;
+
+    if (steps == 0)
+        steps = 1;
+    for (i = 0; i <= steps; i++)
+    {
+        CrFillRect(S,
+                   X0 + dx * i / steps - Width / 2,
+                   Y0 + dy * i / steps - Width / 2,
+                   Width,
+                   Width,
+                   Color);
+    }
+}
+
+static
+VOID
 CrDrawLogo(
     _In_ PCKI_CRASH_SURFACE S,
     _In_ LONG X,
@@ -434,13 +463,23 @@ CrDrawLogo(
     _In_ ULONG Bg,
     _In_ BOOLEAN Rounded)
 {
+    static const SHORT Pts[][2] = { { 200, 500 }, { 370, 500 }, { 460, 270 }, { 560, 730 }, { 640, 500 }, { 800, 500 } };
     LONG t = Size * 7 / 100;
     LONG r = Rounded ? (Size * 24 / 100) : 0;
+    LONG w = Size * 75 / 1000;
+    ULONG i;
 
     if (t < 2) t = 2;
+    if (w < 2) w = 2;
     CrFillRectRounded(S, X, Y, Size, Size, Accent, r);
     CrFillRectRounded(S, X + t, Y + t, Size - 2 * t, Size - 2 * t, Bg, r > t ? r - t : 0);
-    /* TODO: the heartbeat polyline (render.py logo()) once a bounded thick-line primitive lands */
+    for (i = 0; i + 1 < RTL_NUMBER_OF(Pts); i++)
+    {
+        CrDrawThickLine(S,
+                        X + Size * Pts[i][0] / 1000, Y + Size * Pts[i][1] / 1000,
+                        X + Size * Pts[i + 1][0] / 1000, Y + Size * Pts[i + 1][1] / 1000,
+                        w, Accent);
+    }
 }
 
 static
@@ -569,12 +608,9 @@ CrRenderNormalG1(
             CrDrawAnsi(S, Res, CrFaceBody, c0, vy, text, Report->SymbolicName);
         CrFmtHex(buf, RTL_NUMBER_OF(buf), Report->BugCheckCode, 8, TRUE);
         CrDrawText(S, Res, CrFaceBody, c0, vy + valPx * 12 / 10, text, buf);
-        CrFmtIncident(buf, RTL_NUMBER_OF(buf), Report->BuildNumber, Report->IncidentHash);
+        CrFmtIncident(buf, RTL_NUMBER_OF(buf), KiCrashIncidentBuild(Report), Report->IncidentHash);
         CrDrawText(S, Res, CrFaceBody, c1, vy, text, buf);
-        buf[0] = L'5'; buf[1] = L'.'; buf[2] = L'0'; buf[3] = L'.';
-        CrFmtUInt(&buf[4], RTL_NUMBER_OF(buf) - 4,
-                  Report->LbiRevision ? Report->LbiRevision : Report->BuildNumber);
-        CrDrawText(S, Res, CrFaceBody, c2, vy, text, buf);
+        CrDrawText(S, Res, CrFaceBody, c2, vy, text, OROSI_VERSION_WSTR);
     }
     else
     {
@@ -583,11 +619,11 @@ CrRenderNormalG1(
         CrDrawText(S, Res, CrFaceLabel, mx + pad, y + pad * 6 / 10, dim, T[CrStr_l_stop]);
         CrFmtHex(buf, RTL_NUMBER_OF(buf), Report->BugCheckCode, 8, TRUE);
         CrDrawText(S, Res, CrFaceBody, mx + pad, vy, text, buf);
-        buf[0] = L'5'; buf[1] = L'.'; buf[2] = L'0'; buf[3] = L'.';
-        CrFmtUInt(&buf[4], RTL_NUMBER_OF(buf) - 4,
-                  Report->LbiRevision ? Report->LbiRevision : Report->BuildNumber);
+        CrFmtIncident(buf, RTL_NUMBER_OF(buf), KiCrashIncidentBuild(Report), Report->IncidentHash);
         bw = CrTextWidthN(Res, CrFaceBody, buf, 0xFFFFFFFF, 0);
-        CrDrawText(S, Res, CrFaceBody, mx + cw - pad - bw, vy, text, buf);
+        CrDrawText(S, Res, CrFaceBody, mx + (cw - bw) / 2, vy, text, buf);
+        bw = CrTextWidthN(Res, CrFaceBody, OROSI_VERSION_WSTR, 0xFFFFFFFF, 0);
+        CrDrawText(S, Res, CrFaceBody, mx + cw - pad - bw, vy, text, OROSI_VERSION_WSTR);
     }
     y += ph;
 
