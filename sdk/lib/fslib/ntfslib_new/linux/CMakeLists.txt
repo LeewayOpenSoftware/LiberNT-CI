@@ -335,6 +335,11 @@ if(BUILD_TESTING)
         COMMAND ntfslib_secure_insert_4kn_test
             "${CMAKE_CURRENT_BINARY_DIR}/secure_insert_4kn.img" 4096 fmt 1 40
     )
+    add_test(
+        NAME ntfslib_linux_secure_insert_4kn_64k
+        COMMAND ntfslib_secure_insert_4kn_test
+            "${CMAKE_CURRENT_BINARY_DIR}/secure_insert_4kn_64k.img" 4096 fmt 16 40
+    )
 
     add_executable(ntfslib_lznt1_roundtrip_test
         tests/lznt1_roundtrip.cpp
