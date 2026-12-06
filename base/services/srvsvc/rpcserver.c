@@ -29,6 +29,8 @@
 #include "precomp.h"
 
 #include <sddl.h>
+#include <lmapibuf.h>
+#include <lmwksta.h>
 
 #include "ndk/kefuncs.h"
 #include "ndk/rtlfuncs.h"
@@ -133,6 +135,11 @@ static const SRVSVC_OBJECT ObjConfig =
 static const SRVSVC_OBJECT ObjStatistics =
     {L"SrvsvcStatisticsInfo",
      L"O:SYG:SYD:(A;;CCSDRCWDWO;;;BA)(A;;CCSDRCWDWO;;;SO)(A;;CC;;;S-1-2-0)"};
+
+static const SRVSVC_OBJECT ObjTransport =
+    {L"SrvsvcTransportEnum",
+     L"O:SYG:SYD:(A;;CCDCLCRPSDRCWDWO;;;BA)(A;;CCDCLCRPSDRCWDWO;;;SO)(A;;CCDCLCRPSDRCWDWO;;;SY)"
+     L"(A;;CCDC;;;PU)(A;;CC;;;AU)"};
 
 static
 PSECURITY_DESCRIPTOR
@@ -281,6 +288,31 @@ BOOL
 SrvsvcCallerCanSetServerInfo(VOID)
 {
     return SrvsvcCallerHasRights(&ObjConfig, SRVSVC_RIGHT_SET);
+}
+
+static
+BOOL
+SrvsvcCallerCanEnumTransports(VOID)
+{
+    return SrvsvcCallerHasRights(&ObjTransport, SRVSVC_RIGHT_USER_GET);
+}
+
+/* midl_user_allocate copy of a wide string, NULL when the source is NULL or memory is short. */
+static
+PWSTR
+SrvsvcDupString(
+    PCWSTR Source)
+{
+    PWSTR Copy;
+    SIZE_T Size;
+
+    if (Source == NULL)
+        return NULL;
+    Size = (wcslen(Source) + 1) * sizeof(WCHAR);
+    Copy = midl_user_allocate(Size);
+    if (Copy != NULL)
+        memcpy(Copy, Source, Size);
+    return Copy;
 }
 
 
@@ -776,8 +808,72 @@ NetrServerTransportEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWKSTA_TRANSPORT_INFO_0 Transports = NULL;
+    PSERVER_XPORT_INFO_0_CONTAINER Container;
+    PSERVER_TRANSPORT_INFO_0 Entries = NULL;
+    DWORD Read = 0, Total = 0, i;
+    NET_API_STATUS Status;
+
+    TRACE("NetrServerTransportEnum(%p %p %lu %p %p)\n",
+          ServerName, InfoStruct, PreferedMaximumLength, TotalEntries, ResumeHandle);
+
+    if (!SrvsvcCallerCanEnumTransports())
+        return ERROR_ACCESS_DENIED;
+
+    if (InfoStruct == NULL || TotalEntries == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    /* Level 0 is what net.exe and the netapi32 wrapper ask for; the others are not provided yet. */
+    if (InfoStruct->Level != 0)
+        return ERROR_INVALID_LEVEL;
+
+    Container = InfoStruct->XportInfo.Level0;
+    if (Container == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    /* The transports are the NetBIOS adapters, the same list the workstation side reports. */
+    Status = NetWkstaTransportEnum(NULL, 0, (LPBYTE *)&Transports, MAX_PREFERRED_LENGTH,
+                                   &Read, &Total, NULL);
+    if (Status == ERROR_NETWORK_UNREACHABLE)
+    {
+        /* No adapter: an empty list, not a failure. */
+        Read = 0;
+        Total = 0;
+        Status = NERR_Success;
+    }
+    if (Status != NERR_Success && Status != ERROR_MORE_DATA)
+        return Status;
+
+    if (Read != 0)
+    {
+        Entries = midl_user_allocate(Read * sizeof(SERVER_TRANSPORT_INFO_0));
+        if (Entries == NULL)
+        {
+            NetApiBufferFree(Transports);
+            return ERROR_NOT_ENOUGH_MEMORY;
+        }
+        ZeroMemory(Entries, Read * sizeof(SERVER_TRANSPORT_INFO_0));
+
+        for (i = 0; i < Read; i++)
+        {
+            Entries[i].svti0_numberofvcs = Transports[i].wkti0_number_of_vcs;
+            Entries[i].svti0_transportname = SrvsvcDupString(Transports[i].wkti0_transport_name);
+            Entries[i].svti0_networkaddress = SrvsvcDupString(Transports[i].wkti0_transport_address);
+            /* The binary address is not kept; the string form above is what the callers show. */
+            Entries[i].svti0_transportaddress = NULL;
+            Entries[i].svti0_transportaddresslength = 0;
+        }
+    }
+
+    NetApiBufferFree(Transports);
+
+    Container->EntriesRead = Read;
+    Container->Buffer = Entries;
+    *TotalEntries = Total;
+    if (ResumeHandle != NULL)
+        *ResumeHandle = 0;
+
+    return NERR_Success;
 }
 
 
