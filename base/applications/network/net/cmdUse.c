@@ -105,7 +105,7 @@ cmdUse(
         else
             PrintError(Status);
 
-        return 0;
+        return (Status == NO_ERROR) ? 0 : 1;
     }
     else if (argc == 3)
     {
@@ -121,7 +121,7 @@ cmdUse(
         else
             PrintError(Status);
 
-        return 0;
+        return (Status == NO_ERROR) ? 0 : 1;
     }
 
     Delete = 0;
