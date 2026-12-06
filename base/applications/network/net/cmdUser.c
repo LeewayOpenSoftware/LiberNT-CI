@@ -527,7 +527,7 @@ done:
     if (pUserInfo != NULL)
         NetApiBufferFree(pUserInfo);
 
-    return NERR_Success;
+    return Status;
 }
 
 
@@ -1151,6 +1151,7 @@ cmdUser(
 {
     INT i, j;
     INT result = 0;
+    INT nApiError = 0;
     BOOL bAdd = FALSE;
     BOOL bDelete = FALSE;
 #if 0
@@ -1219,13 +1220,13 @@ cmdUser(
     {
         Status = EnumerateUsers();
         PrintMessageString(TranslateAppMessage(Status));
-        return 0;
+        return (Status == NERR_Success) ? 0 : 1;
     }
     else if (lpUserName != NULL && lpPassword == NULL && argc == 3)
     {
         Status = DisplayUser(lpUserName);
         PrintMessageString(TranslateAppMessage(Status));
-        return 0;
+        return (Status == NERR_Success) ? 0 : 1;
     }
 
     if (bAdd && bDelete)
@@ -1468,6 +1469,8 @@ cmdUser(
     }
 
     PrintMessageString(TranslateAppMessage(Status));
+    if (Status != NERR_Success)
+        nApiError = 1;
 
     if (Status == NERR_Success &&
         lpPassword != NULL &&
@@ -1496,7 +1499,7 @@ done:
         PrintNetMessage(MSG_USER_SYNTAX);
     }
 
-    return result;
+    return (result != 0) ? result : nApiError;
 }
 
 /* EOF */
