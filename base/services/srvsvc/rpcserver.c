@@ -28,6 +28,8 @@
 
 #include "precomp.h"
 
+#include <sddl.h>
+
 #include "ndk/kefuncs.h"
 #include "ndk/rtlfuncs.h"
 #include "winerror.h"
@@ -86,128 +88,175 @@ void __RPC_USER SHARE_DEL_HANDLE_rundown(SHARE_DEL_HANDLE hClientHandle)
 
 
 /*
- * Access control for the information the server service returns or changes.
- * The lists mirror the Windows LanmanServer DefaultSecurity descriptors, one per
- * object (file, session, connection, configuration, statistics). Membership is
- * checked on the impersonated token with CheckTokenMembership, which counts only
- * enabled groups: a UAC-filtered administrator and a network caller do not get
- * the administrative rights, a locally logged-on user gets the "local" ones.
+ * Access control for the information the server service returns or changes, in the
+ * Windows way: each object (file, session, connection, configuration, statistics)
+ * has a security descriptor, read from
+ *   HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\DefaultSecurity\<object>
+ * when an administrator has tuned it, otherwise the built-in default below (the
+ * Windows 11 26100 defaults, SDDL form), and the impersonated caller is checked
+ * with AccessCheck. Rights: CC = user info get, DC = admin/power info get,
+ * LC = admin configuration get, RP = set or close. A UAC-filtered administrator
+ * and a network caller therefore do not get the administrative rights, while a
+ * locally logged-on user gets the "local" ones.
  */
-typedef struct _SRVSVC_SID
-{
-    SID_IDENTIFIER_AUTHORITY Authority;
-    BYTE SubAuthorityCount;
-    DWORD SubAuthority[2];
-} SRVSVC_SID;
+#define SRVSVC_RIGHT_USER_GET    0x0001  /* CC */
+#define SRVSVC_RIGHT_ADMIN_GET   0x0002  /* DC */
+#define SRVSVC_RIGHT_CONFIG_GET  0x0004  /* LC */
+#define SRVSVC_RIGHT_SET         0x0010  /* RP */
 
-#define SRVSVC_NT_AUTH {SECURITY_NT_AUTHORITY}
-static const SRVSVC_SID SidAdmins = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS}};
-static const SRVSVC_SID SidServerOps = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_SYSTEM_OPS}};
-static const SRVSVC_SID SidPrintOps = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_PRINT_OPS}};
-static const SRVSVC_SID SidPowerUsers = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_POWER_USERS}};
-static const SRVSVC_SID SidSystem = {SRVSVC_NT_AUTH, 1, {SECURITY_LOCAL_SYSTEM_RID, 0}};
-static const SRVSVC_SID SidInteractive = {SRVSVC_NT_AUTH, 1, {SECURITY_INTERACTIVE_RID, 0}};
-static const SRVSVC_SID SidService = {SRVSVC_NT_AUTH, 1, {SECURITY_SERVICE_RID, 0}};
-static const SRVSVC_SID SidBatch = {SRVSVC_NT_AUTH, 1, {SECURITY_BATCH_RID, 0}};
-static const SRVSVC_SID SidLocal = {{SECURITY_LOCAL_SID_AUTHORITY}, 1, {SECURITY_LOCAL_RID, 0}};
+typedef struct _SRVSVC_OBJECT
+{
+    PCWSTR ValueName;
+    PCWSTR DefaultSddl;
+} SRVSVC_OBJECT;
+
+static const SRVSVC_OBJECT ObjFile =
+    {L"SrvsvcFile",
+     L"O:SYG:SYD:(A;;CCRPSDRCWDWO;;;BA)(A;;CCRPSDRCWDWO;;;SO)(A;;CCRPSDRCWDWO;;;PU)"};
+static const SRVSVC_OBJECT ObjSession =
+    {L"SrvsvcSessionInfo",
+     L"O:SYG:SYD:(A;;CCDCRPSDRCWDWO;;;BA)(A;;CCDCRPSDRCWDWO;;;SO)(A;;CCDCRPSDRCWDWO;;;PU)"
+     L"(A;;CC;;;IU)(A;;CC;;;SU)(A;;CC;;;S-1-5-3)"};
+static const SRVSVC_OBJECT ObjConnection =
+    {L"SrvsvcConnection",
+     L"O:SYG:SYD:(A;;CCSDRCWDWO;;;BA)(A;;CCSDRCWDWO;;;SO)(A;;CC;;;PO)(A;;CC;;;PU)"};
+static const SRVSVC_OBJECT ObjConfig =
+    {L"SrvsvcConfigInfo",
+     L"O:SYG:SYD:(A;;CCDCLCRPSDRCWDWO;;;BA)(A;;CCDCLCRPSDRCWDWO;;;SO)(A;;CCDCLCRPSDRCWDWO;;;SY)"
+     L"(A;;CCDC;;;PU)(A;;CC;;;WD)(A;;CC;;;AN)"};
+static const SRVSVC_OBJECT ObjStatistics =
+    {L"SrvsvcStatisticsInfo",
+     L"O:SYG:SYD:(A;;CCSDRCWDWO;;;BA)(A;;CCSDRCWDWO;;;SO)(A;;CC;;;S-1-2-0)"};
+
+static
+PSECURITY_DESCRIPTOR
+SrvsvcLoadDescriptor(
+    const SRVSVC_OBJECT *Object)
+{
+    PSECURITY_DESCRIPTOR Descriptor = NULL;
+    HKEY hKey;
+    DWORD Type, Size = 0;
+
+    /* An administrator-tuned descriptor wins when it is a valid binary descriptor. */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity",
+                      0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hKey, Object->ValueName, NULL, &Type, NULL, &Size) == ERROR_SUCCESS &&
+            Type == REG_BINARY && Size >= sizeof(SECURITY_DESCRIPTOR_RELATIVE) && Size <= 0x10000)
+        {
+            Descriptor = LocalAlloc(LMEM_FIXED, Size);
+            if (Descriptor)
+            {
+                if (RegQueryValueExW(hKey, Object->ValueName, NULL, &Type, Descriptor, &Size) != ERROR_SUCCESS ||
+                    !IsValidSecurityDescriptor(Descriptor))
+                {
+                    LocalFree(Descriptor);
+                    Descriptor = NULL;
+                }
+            }
+        }
+        RegCloseKey(hKey);
+    }
+
+    if (!Descriptor &&
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(Object->DefaultSddl, SDDL_REVISION_1,
+                                                              &Descriptor, NULL))
+    {
+        Descriptor = NULL;
+    }
+    return Descriptor;
+}
 
 static
 BOOL
-SrvsvcCallerInSids(
-    const SRVSVC_SID *const *Sids,
-    ULONG Count)
+SrvsvcCallerHasRights(
+    const SRVSVC_OBJECT *Object,
+    DWORD DesiredAccess)
 {
-    BOOL Allowed = FALSE;
-    ULONG i;
+    static const GENERIC_MAPPING Mapping = {SRVSVC_RIGHT_USER_GET, SRVSVC_RIGHT_SET,
+                                            SRVSVC_RIGHT_ADMIN_GET, 0x001F};
+    PSECURITY_DESCRIPTOR Descriptor;
+    HANDLE hToken = NULL;
+    PRIVILEGE_SET Privileges;
+    DWORD PrivilegesLength = sizeof(Privileges), Granted = 0;
+    BOOL Status = FALSE, Allowed = FALSE;
 
-    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+    Descriptor = SrvsvcLoadDescriptor(Object);
+    if (!Descriptor)
         return FALSE;
 
-    for (i = 0; i < Count && !Allowed; i++)
+    if (RpcImpersonateClient(NULL) == RPC_S_OK)
     {
-        PSID Sid = NULL;
-        SID_IDENTIFIER_AUTHORITY Authority = Sids[i]->Authority;
-        DWORD Sub0 = Sids[i]->SubAuthority[0];
-        DWORD Sub1 = Sids[i]->SubAuthority[1];
-
-        if (AllocateAndInitializeSid(&Authority, Sids[i]->SubAuthorityCount, Sub0, Sub1,
-                                     0, 0, 0, 0, 0, 0, &Sid))
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
         {
-            BOOL IsMember = FALSE;
-
-            if (CheckTokenMembership(NULL, Sid, &IsMember) && IsMember)
+            if (AccessCheck(Descriptor, hToken, DesiredAccess, (PGENERIC_MAPPING)&Mapping,
+                            &Privileges, &PrivilegesLength, &Granted, &Status) && Status)
                 Allowed = TRUE;
-            FreeSid(Sid);
+            CloseHandle(hToken);
         }
+        RpcRevertToSelf();
     }
 
-    RpcRevertToSelf();
+    LocalFree(Descriptor);
     return Allowed;
 }
 
-/* SrvsvcFile: Administrators, Server Operators, Power Users */
 static
 BOOL
 SrvsvcCallerCanAccessFiles(VOID)
 {
-    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidPowerUsers};
-
-    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+    return SrvsvcCallerHasRights(&ObjFile, SRVSVC_RIGHT_USER_GET);
 }
 
-/* SrvsvcSessionInfo: levels 0 and 10 also allow interactive, service and batch callers */
+static
+BOOL
+SrvsvcCallerCanCloseFiles(VOID)
+{
+    return SrvsvcCallerHasRights(&ObjFile, SRVSVC_RIGHT_SET);
+}
+
+/* Levels 0 and 10 are user information, the others administrative. */
 static
 BOOL
 SrvsvcCallerCanAccessSessions(
     DWORD Level)
 {
-    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidPowerUsers,
-                                &SidInteractive, &SidService, &SidBatch};
-
-    return SrvsvcCallerInSids(Sids, (Level == 0 || Level == 10) ? ARRAYSIZE(Sids) : 3);
+    return SrvsvcCallerHasRights(&ObjSession,
+                                 (Level == 0 || Level == 10) ? SRVSVC_RIGHT_USER_GET : SRVSVC_RIGHT_ADMIN_GET);
 }
 
-/* SrvsvcConnection: Administrators, Server Operators, Print Operators, Power Users */
 static
 BOOL
 SrvsvcCallerCanAccessConnections(VOID)
 {
-    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidPrintOps, &SidPowerUsers};
-
-    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+    return SrvsvcCallerHasRights(&ObjConnection, SRVSVC_RIGHT_USER_GET);
 }
 
-/* SrvsvcConfigInfo: 100 and 101 are public, 102 adds Power Users, the rest is administrative */
+/* 100 and 101 user information, 102 power information, anything else administrative. */
 static
 BOOL
 SrvsvcCallerCanGetServerInfo(
     DWORD Level)
 {
-    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidSystem, &SidPowerUsers};
+    DWORD Right = (Level == 100 || Level == 101) ? SRVSVC_RIGHT_USER_GET :
+                  (Level == 102) ? SRVSVC_RIGHT_ADMIN_GET : SRVSVC_RIGHT_CONFIG_GET;
 
-    if (Level == 100 || Level == 101)
-        return TRUE;
-    return SrvsvcCallerInSids(Sids, (Level == 102) ? ARRAYSIZE(Sids) : 3);
+    return SrvsvcCallerHasRights(&ObjConfig, Right);
 }
 
-/* SrvsvcStatisticsInfo: Administrators, Server Operators and any local logon */
 static
 BOOL
 SrvsvcCallerCanGetStatistics(VOID)
 {
-    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidLocal};
-
-    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+    return SrvsvcCallerHasRights(&ObjStatistics, SRVSVC_RIGHT_USER_GET);
 }
 
-/* SrvsvcConfigInfo (set): Administrators, Server Operators, SYSTEM */
 static
 BOOL
 SrvsvcCallerCanSetServerInfo(VOID)
 {
-    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidSystem};
-
-    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+    return SrvsvcCallerHasRights(&ObjConfig, SRVSVC_RIGHT_SET);
 }
 
 
@@ -345,7 +394,7 @@ NetrFileClose(
     SRVSVC_HANDLE ServerName,
     DWORD FileId)
 {
-    if (!SrvsvcCallerCanAccessFiles())
+    if (!SrvsvcCallerCanCloseFiles())
         return ERROR_ACCESS_DENIED;
 
     UNIMPLEMENTED;
