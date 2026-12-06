@@ -85,6 +85,132 @@ void __RPC_USER SHARE_DEL_HANDLE_rundown(SHARE_DEL_HANDLE hClientHandle)
 }
 
 
+/*
+ * Access control for the information the server service returns or changes.
+ * The lists mirror the Windows LanmanServer DefaultSecurity descriptors, one per
+ * object (file, session, connection, configuration, statistics). Membership is
+ * checked on the impersonated token with CheckTokenMembership, which counts only
+ * enabled groups: a UAC-filtered administrator and a network caller do not get
+ * the administrative rights, a locally logged-on user gets the "local" ones.
+ */
+typedef struct _SRVSVC_SID
+{
+    SID_IDENTIFIER_AUTHORITY Authority;
+    BYTE SubAuthorityCount;
+    DWORD SubAuthority[2];
+} SRVSVC_SID;
+
+#define SRVSVC_NT_AUTH {SECURITY_NT_AUTHORITY}
+static const SRVSVC_SID SidAdmins = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS}};
+static const SRVSVC_SID SidServerOps = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_SYSTEM_OPS}};
+static const SRVSVC_SID SidPrintOps = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_PRINT_OPS}};
+static const SRVSVC_SID SidPowerUsers = {SRVSVC_NT_AUTH, 2, {SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_POWER_USERS}};
+static const SRVSVC_SID SidSystem = {SRVSVC_NT_AUTH, 1, {SECURITY_LOCAL_SYSTEM_RID, 0}};
+static const SRVSVC_SID SidInteractive = {SRVSVC_NT_AUTH, 1, {SECURITY_INTERACTIVE_RID, 0}};
+static const SRVSVC_SID SidService = {SRVSVC_NT_AUTH, 1, {SECURITY_SERVICE_RID, 0}};
+static const SRVSVC_SID SidBatch = {SRVSVC_NT_AUTH, 1, {SECURITY_BATCH_RID, 0}};
+static const SRVSVC_SID SidLocal = {{SECURITY_LOCAL_SID_AUTHORITY}, 1, {SECURITY_LOCAL_RID, 0}};
+
+static
+BOOL
+SrvsvcCallerInSids(
+    const SRVSVC_SID *const *Sids,
+    ULONG Count)
+{
+    BOOL Allowed = FALSE;
+    ULONG i;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+
+    for (i = 0; i < Count && !Allowed; i++)
+    {
+        PSID Sid = NULL;
+        SID_IDENTIFIER_AUTHORITY Authority = Sids[i]->Authority;
+        DWORD Sub0 = Sids[i]->SubAuthority[0];
+        DWORD Sub1 = Sids[i]->SubAuthority[1];
+
+        if (AllocateAndInitializeSid(&Authority, Sids[i]->SubAuthorityCount, Sub0, Sub1,
+                                     0, 0, 0, 0, 0, 0, &Sid))
+        {
+            BOOL IsMember = FALSE;
+
+            if (CheckTokenMembership(NULL, Sid, &IsMember) && IsMember)
+                Allowed = TRUE;
+            FreeSid(Sid);
+        }
+    }
+
+    RpcRevertToSelf();
+    return Allowed;
+}
+
+/* SrvsvcFile: Administrators, Server Operators, Power Users */
+static
+BOOL
+SrvsvcCallerCanAccessFiles(VOID)
+{
+    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidPowerUsers};
+
+    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+}
+
+/* SrvsvcSessionInfo: levels 0 and 10 also allow interactive, service and batch callers */
+static
+BOOL
+SrvsvcCallerCanAccessSessions(
+    DWORD Level)
+{
+    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidPowerUsers,
+                                &SidInteractive, &SidService, &SidBatch};
+
+    return SrvsvcCallerInSids(Sids, (Level == 0 || Level == 10) ? ARRAYSIZE(Sids) : 3);
+}
+
+/* SrvsvcConnection: Administrators, Server Operators, Print Operators, Power Users */
+static
+BOOL
+SrvsvcCallerCanAccessConnections(VOID)
+{
+    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidPrintOps, &SidPowerUsers};
+
+    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+}
+
+/* SrvsvcConfigInfo: 100 and 101 are public, 102 adds Power Users, the rest is administrative */
+static
+BOOL
+SrvsvcCallerCanGetServerInfo(
+    DWORD Level)
+{
+    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidSystem, &SidPowerUsers};
+
+    if (Level == 100 || Level == 101)
+        return TRUE;
+    return SrvsvcCallerInSids(Sids, (Level == 102) ? ARRAYSIZE(Sids) : 3);
+}
+
+/* SrvsvcStatisticsInfo: Administrators, Server Operators and any local logon */
+static
+BOOL
+SrvsvcCallerCanGetStatistics(VOID)
+{
+    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidLocal};
+
+    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+}
+
+/* SrvsvcConfigInfo (set): Administrators, Server Operators, SYSTEM */
+static
+BOOL
+SrvsvcCallerCanSetServerInfo(VOID)
+{
+    const SRVSVC_SID *Sids[] = {&SidAdmins, &SidServerOps, &SidSystem};
+
+    return SrvsvcCallerInSids(Sids, ARRAYSIZE(Sids));
+}
+
+
 /* Function 0 */
 void
 __stdcall
@@ -167,6 +293,9 @@ NetrConnectionEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
+    if (!SrvsvcCallerCanAccessConnections())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -184,6 +313,9 @@ NetrFileEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
+    if (!SrvsvcCallerCanAccessFiles())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -198,6 +330,9 @@ NetrFileGetInfo(
     DWORD Level,
     LPFILE_INFO InfoStruct)
 {
+    if (!SrvsvcCallerCanAccessFiles())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -210,6 +345,9 @@ NetrFileClose(
     SRVSVC_HANDLE ServerName,
     DWORD FileId)
 {
+    if (!SrvsvcCallerCanAccessFiles())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -227,6 +365,12 @@ NetrSessionEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
+    if (!InfoStruct)
+        return ERROR_INVALID_PARAMETER;
+
+    if (!SrvsvcCallerCanAccessSessions(InfoStruct->Level))
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -365,6 +509,10 @@ NetrServerGetInfo(
     VersionInfo.dwOSVersionInfoSize = sizeof(VersionInfo);
     GetVersionExW(&VersionInfo);
 
+    /* Levels 100 and 101 are public; 102 and above are administrative. */
+    if (!SrvsvcCallerCanGetServerInfo(Level))
+        return ERROR_ACCESS_DENIED;
+
     switch (Level)
     {
         case 100:
@@ -491,6 +639,9 @@ NetrServerStatisticsGet(
     SYSTEM_TIMEOFDAY_INFORMATION TimeOfDayInfo;
     PSTAT_SERVER_0 pStatBuffer = NULL;
     NTSTATUS Status;
+
+    if (!SrvsvcCallerCanGetStatistics())
+        return ERROR_ACCESS_DENIED;
 
     TRACE("NetrServerStatisticsGet(%p %p %lu 0x%lx %p)\n",
           ServerName, Service, Level, Options, InfoStruct);
@@ -647,6 +798,9 @@ NetrServerSetServiceBits(
     DWORD ServiceBits,
     DWORD UpdateImmediately)
 {
+    if (!SrvsvcCallerCanSetServerInfo())
+        return ERROR_ACCESS_DENIED;
+
     FIXME("NetrServerSetServiceBits(%p %s %lx %lu)\n",
           ServerName, debugstr_w(Transport), ServiceBits, UpdateImmediately);
 
