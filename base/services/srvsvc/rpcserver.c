@@ -85,6 +85,78 @@ void __RPC_USER SHARE_DEL_HANDLE_rundown(SHARE_DEL_HANDLE hClientHandle)
 }
 
 
+/*
+ * Session enumeration is an administrative operation: the caller must be
+ * (through an enabled group, so a UAC-filtered token does not qualify) a member
+ * of Administrators, Server Operators, Print Operators or Power Users.
+ */
+static
+BOOL
+SrvsvcCallerInAliases(
+    const DWORD *Aliases,
+    ULONG Count)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    BOOL Allowed = FALSE;
+    ULONG i;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+
+    for (i = 0; i < Count && !Allowed; i++)
+    {
+        PSID Sid = NULL;
+
+        if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, Aliases[i],
+                                     0, 0, 0, 0, 0, 0, &Sid))
+        {
+            BOOL IsMember = FALSE;
+
+            if (CheckTokenMembership(NULL, Sid, &IsMember) && IsMember)
+                Allowed = TRUE;
+            FreeSid(Sid);
+        }
+    }
+
+    RpcRevertToSelf();
+    return Allowed;
+}
+
+
+/* Administrators, Server Operators, Print Operators or Power Users */
+static
+BOOL
+SrvsvcCallerCanManageSessions(VOID)
+{
+    static const DWORD Aliases[] = {DOMAIN_ALIAS_RID_ADMINS, DOMAIN_ALIAS_RID_SYSTEM_OPS,
+                                    DOMAIN_ALIAS_RID_PRINT_OPS, DOMAIN_ALIAS_RID_POWER_USERS};
+
+    return SrvsvcCallerInAliases(Aliases, ARRAYSIZE(Aliases));
+}
+
+
+/* Administrators or Server Operators */
+static
+BOOL
+SrvsvcCallerIsServerOperator(VOID)
+{
+    static const DWORD Aliases[] = {DOMAIN_ALIAS_RID_ADMINS, DOMAIN_ALIAS_RID_SYSTEM_OPS};
+
+    return SrvsvcCallerInAliases(Aliases, ARRAYSIZE(Aliases));
+}
+
+
+/* Administrators only (SYSTEM carries the group) */
+static
+BOOL
+SrvsvcCallerIsAdministrator(VOID)
+{
+    static const DWORD Aliases[] = {DOMAIN_ALIAS_RID_ADMINS};
+
+    return SrvsvcCallerInAliases(Aliases, ARRAYSIZE(Aliases));
+}
+
+
 /* Function 0 */
 void
 __stdcall
@@ -167,6 +239,9 @@ NetrConnectionEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
+    if (!SrvsvcCallerCanManageSessions())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -184,6 +259,9 @@ NetrFileEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
+    if (!SrvsvcCallerCanManageSessions())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -198,6 +276,9 @@ NetrFileGetInfo(
     DWORD Level,
     LPFILE_INFO InfoStruct)
 {
+    if (!SrvsvcCallerCanManageSessions())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
 }
@@ -210,46 +291,11 @@ NetrFileClose(
     SRVSVC_HANDLE ServerName,
     DWORD FileId)
 {
+    if (!SrvsvcCallerCanManageSessions())
+        return ERROR_ACCESS_DENIED;
+
     UNIMPLEMENTED;
     return 0;
-}
-
-
-/*
- * Session enumeration is an administrative operation: the caller must be
- * (through an enabled group, so a UAC-filtered token does not qualify) a member
- * of Administrators, Server Operators, Print Operators or Power Users.
- */
-static
-BOOL
-SrvsvcCallerCanManageSessions(VOID)
-{
-    static const DWORD Aliases[] = {DOMAIN_ALIAS_RID_ADMINS, DOMAIN_ALIAS_RID_SYSTEM_OPS,
-                                    DOMAIN_ALIAS_RID_PRINT_OPS, DOMAIN_ALIAS_RID_POWER_USERS};
-    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
-    BOOL Allowed = FALSE;
-    ULONG i;
-
-    if (RpcImpersonateClient(NULL) != RPC_S_OK)
-        return FALSE;
-
-    for (i = 0; i < ARRAYSIZE(Aliases) && !Allowed; i++)
-    {
-        PSID Sid = NULL;
-
-        if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, Aliases[i],
-                                     0, 0, 0, 0, 0, 0, &Sid))
-        {
-            BOOL IsMember = FALSE;
-
-            if (CheckTokenMembership(NULL, Sid, &IsMember) && IsMember)
-                Allowed = TRUE;
-            FreeSid(Sid);
-        }
-    }
-
-    RpcRevertToSelf();
-    return Allowed;
 }
 
 
@@ -406,6 +452,10 @@ NetrServerGetInfo(
     VersionInfo.dwOSVersionInfoSize = sizeof(VersionInfo);
     GetVersionExW(&VersionInfo);
 
+    /* Levels 100 and 101 are public; 102 and above are administrative. */
+    if (Level >= 102 && !SrvsvcCallerCanManageSessions())
+        return ERROR_ACCESS_DENIED;
+
     switch (Level)
     {
         case 100:
@@ -529,6 +579,9 @@ NetrServerStatisticsGet(
     DWORD Options,
     LPSTAT_SERVER_0 *InfoStruct)
 {
+    if (!SrvsvcCallerIsServerOperator())
+        return ERROR_ACCESS_DENIED;
+
     SYSTEM_TIMEOFDAY_INFORMATION TimeOfDayInfo;
     PSTAT_SERVER_0 pStatBuffer = NULL;
     NTSTATUS Status;
@@ -688,6 +741,9 @@ NetrServerSetServiceBits(
     DWORD ServiceBits,
     DWORD UpdateImmediately)
 {
+    if (!SrvsvcCallerIsAdministrator())
+        return ERROR_ACCESS_DENIED;
+
     FIXME("NetrServerSetServiceBits(%p %s %lx %lu)\n",
           ServerName, debugstr_w(Transport), ServiceBits, UpdateImmediately);
 
