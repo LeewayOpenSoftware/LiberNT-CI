@@ -382,7 +382,7 @@ NetServerGetInfo(
     {
         status = NetrServerGetInfo(servername,
                                    level,
-                                   (LPSERVER_INFO *)bufptr);
+                                   (LPSERVER_INFO)bufptr);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -409,11 +409,12 @@ NetServerSetInfo(
 
     RpcTryExcept
     {
-        /* SERVER_INFO is a union of structures (not of pointers): the caller's buffer already is
-           the structure, so pass it as the union, not the address of the local pointer. */
+        /* SERVER_INFO is the MS-SRVS union of POINTERS (SRVSVC-IDL-INTEROP): the union is the
+           local pointer to the caller's structure, so pass its address. (While the IDL still had
+           the by-value union this was (LPSERVER_INFO)buf.) */
         status = NetrServerSetInfo(servername,
                                    level,
-                                   (LPSERVER_INFO)buf,
+                                   (LPSERVER_INFO)&buf,
                                    parm_err);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
