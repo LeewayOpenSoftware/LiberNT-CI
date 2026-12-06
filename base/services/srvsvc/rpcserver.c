@@ -94,7 +94,13 @@ void __RPC_USER SHARE_DEL_HANDLE_rundown(SHARE_DEL_HANDLE hClientHandle)
  *   HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\DefaultSecurity\<object>
  * when an administrator has tuned it, otherwise the built-in default below (the
  * Windows 11 26100 defaults, SDDL form), and the impersonated caller is checked
- * with AccessCheck. Rights: CC = user info get, DC = admin/power info get,
+ * with AccessCheck. Policy, as on Windows: a descriptor that is missing or invalid
+ * (wrong type, or offsets that do not fit its length) falls back to the built-in
+ * default; a valid one is honoured as written, even a loosened one (a NULL DACL
+ * included), because the administrator chose it. A caller that cannot be
+ * impersonated or whose token cannot be opened (anonymous, unauthenticated
+ * binding) is evaluated as ANONYMOUS LOGON, so the descriptor decides.
+ * Rights: CC = user info get, DC = admin/power info get,
  * LC = admin configuration get, RP = set or close. A UAC-filtered administrator
  * and a network caller therefore do not get the administrative rights, while a
  * locally logged-on user gets the "local" ones.
@@ -149,7 +155,7 @@ SrvsvcLoadDescriptor(
             if (Descriptor)
             {
                 if (RegQueryValueExW(hKey, Object->ValueName, NULL, &Type, Descriptor, &Size) != ERROR_SUCCESS ||
-                    !IsValidSecurityDescriptor(Descriptor))
+                    !NT_SUCCESS(RtlValidRelativeSecurityDescriptor(Descriptor, Size, 0)))
                 {
                     LocalFree(Descriptor);
                     Descriptor = NULL;
@@ -174,13 +180,15 @@ SrvsvcCallerHasRights(
     const SRVSVC_OBJECT *Object,
     DWORD DesiredAccess)
 {
-    static const GENERIC_MAPPING Mapping = {SRVSVC_RIGHT_USER_GET, SRVSVC_RIGHT_SET,
-                                            SRVSVC_RIGHT_ADMIN_GET, 0x001F};
+    static const GENERIC_MAPPING Mapping = {STANDARD_RIGHTS_READ | SRVSVC_RIGHT_USER_GET,
+                                            STANDARD_RIGHTS_WRITE | SRVSVC_RIGHT_SET,
+                                            STANDARD_RIGHTS_EXECUTE | SRVSVC_RIGHT_ADMIN_GET,
+                                            STANDARD_RIGHTS_REQUIRED | 0x001F};
     PSECURITY_DESCRIPTOR Descriptor;
     HANDLE hToken = NULL;
     PRIVILEGE_SET Privileges;
     DWORD PrivilegesLength = sizeof(Privileges), Granted = 0;
-    BOOL Status = FALSE, Allowed = FALSE;
+    BOOL Status = FALSE, Allowed = FALSE, Checked = FALSE;
 
     Descriptor = SrvsvcLoadDescriptor(Object);
     if (!Descriptor)
@@ -190,12 +198,28 @@ SrvsvcCallerHasRights(
     {
         if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
         {
+            Checked = TRUE;
             if (AccessCheck(Descriptor, hToken, DesiredAccess, (PGENERIC_MAPPING)&Mapping,
                             &Privileges, &PrivilegesLength, &Granted, &Status) && Status)
                 Allowed = TRUE;
             CloseHandle(hToken);
         }
         RpcRevertToSelf();
+    }
+
+    /* Anonymous or unauthenticated callers: let the descriptor decide for ANONYMOUS LOGON. */
+    if (!Checked && ImpersonateAnonymousToken(GetCurrentThread()))
+    {
+        hToken = NULL;
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+        {
+            Status = FALSE;
+            if (AccessCheck(Descriptor, hToken, DesiredAccess, (PGENERIC_MAPPING)&Mapping,
+                            &Privileges, &PrivilegesLength, &Granted, &Status) && Status)
+                Allowed = TRUE;
+            CloseHandle(hToken);
+        }
+        RevertToSelf();
     }
 
     LocalFree(Descriptor);
