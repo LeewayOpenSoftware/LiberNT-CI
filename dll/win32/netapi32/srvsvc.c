@@ -409,9 +409,11 @@ NetServerSetInfo(
 
     RpcTryExcept
     {
+        /* SERVER_INFO is a union of structures (not of pointers): the caller's buffer already is
+           the structure, so pass it as the union, not the address of the local pointer. */
         status = NetrServerSetInfo(servername,
                                    level,
-                                   (LPSERVER_INFO)&buf,
+                                   (LPSERVER_INFO)buf,
                                    parm_err);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
