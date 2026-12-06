@@ -833,7 +833,9 @@ NetrServerTransportEnum(
     if (Container == NULL)
         return ERROR_INVALID_PARAMETER;
 
-    /* The transports are the NetBIOS adapters, the same list the workstation side reports. */
+    /* The transports are the NetBIOS adapters, the same list the workstation side reports.
+     * Stopgap: Windows takes this list from srv.sys; here it comes from the workstation
+     * enumeration in netapi32, which fails if that cannot run. */
     Status = NetWkstaTransportEnum(NULL, 0, (LPBYTE *)&Transports, MAX_PREFERRED_LENGTH,
                                    &Read, &Total, NULL);
     if (Status == ERROR_NETWORK_UNREACHABLE)
@@ -861,9 +863,47 @@ NetrServerTransportEnum(
             Entries[i].svti0_numberofvcs = Transports[i].wkti0_number_of_vcs;
             Entries[i].svti0_transportname = SrvsvcDupString(Transports[i].wkti0_transport_name);
             Entries[i].svti0_networkaddress = SrvsvcDupString(Transports[i].wkti0_transport_address);
-            /* The binary address is not kept; the string form above is what the callers show. */
-            Entries[i].svti0_transportaddress = NULL;
-            Entries[i].svti0_transportaddresslength = 0;
+
+            /* As on Windows: the 16-byte NetBIOS server name, upper case, space padded, 0x20 suffix. */
+            Entries[i].svti0_transportaddress = midl_user_allocate(16);
+            if (Entries[i].svti0_transportaddress != NULL)
+            {
+                WCHAR szName[MAX_COMPUTERNAME_LENGTH + 1];
+                DWORD dwLength = ARRAYSIZE(szName);
+                DWORD j;
+
+                memset(Entries[i].svti0_transportaddress, ' ', 16);
+                if (GetComputerNameW(szName, &dwLength))
+                {
+                    for (j = 0; j < dwLength && j < 15; j++)
+                    {
+                        WCHAR ch = szName[j];
+
+                        Entries[i].svti0_transportaddress[j] =
+                            (ch >= L'a' && ch <= L'z') ? (unsigned char)(ch - L'a' + L'A') :
+                            (ch < 0x80) ? (unsigned char)ch : '?';
+                    }
+                }
+                Entries[i].svti0_transportaddresslength = 16;
+            }
+
+            if (Entries[i].svti0_transportname == NULL ||
+                Entries[i].svti0_networkaddress == NULL ||
+                Entries[i].svti0_transportaddress == NULL)
+            {
+                /* Out of memory: do not return a half-filled entry. Free what was copied. */
+                DWORD k;
+
+                for (k = 0; k <= i; k++)
+                {
+                    if (Entries[k].svti0_transportname) midl_user_free(Entries[k].svti0_transportname);
+                    if (Entries[k].svti0_networkaddress) midl_user_free(Entries[k].svti0_networkaddress);
+                    if (Entries[k].svti0_transportaddress) midl_user_free(Entries[k].svti0_transportaddress);
+                }
+                midl_user_free(Entries);
+                NetApiBufferFree(Transports);
+                return ERROR_NOT_ENOUGH_MEMORY;
+            }
         }
     }
 
