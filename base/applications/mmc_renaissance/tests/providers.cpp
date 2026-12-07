@@ -1,4 +1,6 @@
 #include "console.hpp"
+#include <ntsecapi.h>
+#include <lm.h>
 #include <iostream>
 #include <algorithm>
 #include <set>
@@ -19,18 +21,28 @@ int wmain(int argc,wchar_t** argv){
             CoUninitialize();return 0;
         }
         if(argc==4&&Text(argv[1])==L"secpol-right"){
-            // VM readback for the User Rights Assignment write: grant a benign right to an account,
-            // confirm LsaEnumerateAccountsWithUserRight now reports it, then (if we added it) revoke
-            // and confirm removal. Restricted to one harmless right so the test cannot escalate.
+            // VM readback for the User Rights Assignment write. setUserRight (console) does the grant;
+            // the confirmation is an INDEPENDENT LsaOpenPolicy + LsaEnumerateAccountRights here (not the
+            // console inspect path) per Dwight's rule. One harmless right only, and idempotent.
             Text right=argv[2],account=argv[3];
             if(right!=L"SeTimeZonePrivilege")return 40;
-            auto held=[&]{auto rows=inspect(Module::Security,{},[]{return false;});
-                for(auto& row:rows)if(row.type==L"User Rights Assignment"&&row.name==right)return row.value.find(account)!=Text::npos;return false;};
-            bool before=held();
+            BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sl=sizeof(sid);wchar_t dom[256];DWORD dl=256;SID_NAME_USE su{};
+            if(!LookupAccountNameW(nullptr,account.c_str(),sid,&sl,dom,&dl,&su))return 41;
+            auto hasRight=[&]()->int{ // 1=held 0=absent -1=error
+                LSA_OBJECT_ATTRIBUTES oa{};oa.Length=sizeof(oa);LSA_HANDLE lsa=nullptr;
+                if(LsaOpenPolicy(nullptr,&oa,POLICY_LOOKUP_NAMES|POLICY_VIEW_LOCAL_INFORMATION,&lsa))return -1;
+                LSA_UNICODE_STRING* rights=nullptr;ULONG n=0;NTSTATUS s=LsaEnumerateAccountRights(lsa,sid,&rights,&n);
+                int found=0;
+                if(!s&&rights){for(ULONG i=0;i<n;++i){Text r(rights[i].Buffer,rights[i].Length/sizeof(wchar_t));if(r==right){found=1;break;}}}
+                else if(s==NTSTATUS(0xC0000034L))found=0; // STATUS_OBJECT_NAME_NOT_FOUND: no rights held
+                else if(s){if(rights)LsaFreeMemory(rights);LsaClose(lsa);return -1;}
+                if(rights)LsaFreeMemory(rights);LsaClose(lsa);return found;
+            };
+            int before=hasRight();if(before<0)return 42;
             setUserRight({},right,account,true);
-            if(!held())return 41;
-            if(!before){setUserRight({},right,account,false);if(held())return 42;}
-            std::wcout<<L"secpol user-right grant/revoke readback ok: "<<account<<L" / "<<right<<L"\n";
+            if(hasRight()!=1)return 43;
+            if(!before){setUserRight({},right,account,false);if(hasRight()!=0)return 44;}
+            std::wcout<<L"secpol-right independent readback ok: "<<account<<L" / "<<right<<L"\n";
             CoUninitialize();return 0;
         }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
@@ -41,27 +53,40 @@ int wmain(int argc,wchar_t** argv){
             std::wcout<<L"Named computer SCM returned "<<svc.size()<<L" services.\n";return 0;
         }
         if(argc==2&&Text(argv[1])==L"secpol-read"){
-            // Orosi VM readback for the Local Security Policy read tree (secpol). Reads real LSA/SAM
-            // state on the VM and checks invariants that only hold if the contracts returned live data.
-            Target target{};
-            auto rows=inspect(Module::Security,target,[]{return false;});
+            // Orosi VM readback for the Local Security Policy read tree. Beyond structure, it compares
+            // the module's values with INDEPENDENT OS reads (NetUserModalsGet / LsaEnumerate* called
+            // here, not through the console's inspect path) per Dwight's acceptance rule.
+            auto rows=inspect(Module::Security,{},[]{return false;});
             if(rows.empty())return 30;
             auto hasType=[&](const Text& t){for(auto& r:rows)if(r.type==t)return true;return false;};
-            // Every scope-tree leaf (views.cpp navigation) must have rows so its node is not empty.
             if(!hasType(L"Password Policy")||!hasType(L"Account Lockout Policy")||
                !hasType(L"Audit Policy")||!hasType(L"User Rights Assignment"))return 31;
-            // Account Policies really came from NetUserModalsGet (not the "Unavailable" fallback).
-            bool pwdLen=false;
-            for(auto& r:rows)if(r.type==L"Password Policy"&&r.name==L"Minimum password length"&&!r.value.empty()&&r.value[0]>=L'0'&&r.value[0]<=L'9')pwdLen=true;
-            if(!pwdLen)return 32;
-            // User Rights Assignment: the full privilege/logon-right set is enumerated, and a right
-            // that is always held on a default install resolves to real accounts (proves
-            // LsaEnumerateAccountsWithUserRight + SID resolution worked end to end).
-            int rights=0;bool changeNotify=false;
-            for(auto& r:rows)if(r.type==L"User Rights Assignment"){++rights;if(r.name==L"SeChangeNotifyPrivilege"&&!r.value.empty())changeNotify=true;}
-            if(rights!=29)return 33;
-            if(!changeNotify)return 34;
-            std::wcout<<L"secpol read tree: "<<rows.size()<<L" rows across 4 scope nodes; "<<rights<<L" user-right rows.\n";
+            auto moduleValue=[&](const wchar_t* type,const wchar_t* name)->const Text*{for(auto& r:rows)if(r.type==type&&r.name==name)return &r.value;return nullptr;};
+            int rightsRows=0;for(auto& r:rows)if(r.type==L"User Rights Assignment")++rightsRows;
+            if(rightsRows!=29)return 32;
+            // Independent readback #1: minimum password length, straight from NetUserModalsGet(0).
+            LPBYTE buf0=nullptr;if(NetUserModalsGet(nullptr,0,&buf0)!=NERR_Success||!buf0)return 33;
+            DWORD trueMinLen=reinterpret_cast<USER_MODALS_INFO_0*>(buf0)->usrmod0_min_passwd_len;NetApiBufferFree(buf0);
+            const Text* lenCell=moduleValue(L"Password Policy",L"Minimum password length");
+            if(!lenCell)return 34;
+            unsigned shown=0;for(wchar_t c:*lenCell){if(c<L'0'||c>L'9')break;shown=shown*10+unsigned(c-L'0');}
+            if(shown!=trueMinLen)return 35;
+            // Independent readback #2: SeChangeNotifyPrivilege holders, straight from LsaEnumerateAccountsWithUserRight.
+            LSA_OBJECT_ATTRIBUTES oa{};oa.Length=sizeof(oa);LSA_HANDLE lsa=nullptr;
+            if(LsaOpenPolicy(nullptr,&oa,POLICY_VIEW_LOCAL_INFORMATION|POLICY_LOOKUP_NAMES,&lsa))return 36;
+            const wchar_t* rn=L"SeChangeNotifyPrivilege";LSA_UNICODE_STRING right{};right.Buffer=const_cast<PWSTR>(rn);right.Length=USHORT(wcslen(rn)*sizeof(wchar_t));right.MaximumLength=right.Length;
+            LSA_ENUMERATION_INFORMATION* list=nullptr;ULONG count=0;NTSTATUS es=LsaEnumerateAccountsWithUserRight(lsa,&right,&list,&count);
+            const Text* cnCell=moduleValue(L"User Rights Assignment",L"SeChangeNotifyPrivilege");
+            int verdict=0;
+            if(!cnCell)verdict=37;
+            else if(!es&&count>0&&list){
+                wchar_t acct[256]{},dom[256]{};DWORD a=256,b=256;SID_NAME_USE su{};Text who;
+                if(LookupAccountSidW(nullptr,list[0].Sid,acct,&a,dom,&b,&su))who=(*dom?Text(dom)+L"\\":Text())+acct;
+                if(cnCell->empty()||(!who.empty()&&cnCell->find(who)==Text::npos))verdict=38;
+            }else if(!cnCell->empty())verdict=39; // direct enumeration says none; the module must agree
+            if(list)LsaFreeMemory(list);LsaClose(lsa);
+            if(verdict)return verdict;
+            std::wcout<<L"secpol-read independent readback ok: minlen="<<trueMinLen<<L" SeChangeNotify holders="<<count<<L"\n";
             CoUninitialize();return 0;
         }
         if(catalog().size()!=14||!validMachine(L"lab-01.example.test")||validMachine(L"-bad")||validMachine(L"host/path")||quote(L"a b\\")!=L"\"a b\\\\\"")return 2;
