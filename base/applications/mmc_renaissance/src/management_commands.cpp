@@ -27,6 +27,22 @@ Text folderMountPath(const Text& input){
         if(part.empty()||part.back()==L'.'||part.back()==L' ')throw Failure{L"Ambiguous mount path",ERROR_INVALID_NAME,false};begin=end+1;}
     return path;
 }
+void createLocalUser(const Target& t,const Text& name,const Text& password,const Text& comment){
+    Text machine=L"\\\\"+t.machine;LPWSTR server=t.machine.empty()?nullptr:machine.data();
+    USER_INFO_1 info{};info.usri1_name=const_cast<LPWSTR>(name.c_str());info.usri1_password=const_cast<LPWSTR>(password.c_str());
+    info.usri1_priv=USER_PRIV_USER;info.usri1_comment=const_cast<LPWSTR>(comment.c_str());
+    info.usri1_flags=UF_SCRIPT|UF_NORMAL_ACCOUNT|UF_DONT_EXPIRE_PASSWD;
+    DWORD param=0;checkNet(NetUserAdd(server,1,reinterpret_cast<LPBYTE>(&info),&param),L"Create local user");
+}
+void deleteLocalUser(const Target& t,const Text& name){
+    Text machine=L"\\\\"+t.machine;LPWSTR server=t.machine.empty()?nullptr:machine.data();
+    checkNet(NetUserDel(server,name.c_str()),L"Delete local user");
+}
+void setLocalUserPassword(const Target& t,const Text& name,const Text& password){
+    Text machine=L"\\\\"+t.machine;LPWSTR server=t.machine.empty()?nullptr:machine.data();
+    USER_INFO_1003 info{const_cast<LPWSTR>(password.c_str())};DWORD param=0;
+    checkNet(NetUserSetInfo(server,name.c_str(),1003,reinterpret_cast<LPBYTE>(&info),&param),L"Set local user password");
+}
 void manageObject(HWND h,int id,const Target& target,const Row* chosen){
     Text machine=L"\\\\"+target.machine;auto server=target.machine.empty()?nullptr:machine.data();
     if(id==CreateGroup||id==CreateShare){

@@ -45,6 +45,9 @@ Text settingLabel(Module,const Row&);
 Text readSetting(Module,const Target&,const Row&);
 void writeSetting(Module,const Target&,const Row&,const Text&,const Text&);
 void setUserRight(const Target&,const Text& right,const Text& account,bool grant); // secpol User Rights Assignment write
+void createLocalUser(const Target&,const Text& name,const Text& password,const Text& comment); // lusrmgr new user
+void deleteLocalUser(const Target&,const Text& name); // lusrmgr delete user
+void setLocalUserPassword(const Target&,const Text& name,const Text& password); // lusrmgr set password
 Text taskDefinition(const Target&,const Text&);
 Text itemDetails(Module,const Target&,const Row&);
 Text eventDetails(const Target&,const Row&);

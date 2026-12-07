@@ -46,6 +46,27 @@ int wmain(int argc,wchar_t** argv){
             std::wcout<<L"secpol-right independent readback ok: "<<account<<L" / "<<right<<L"\n";
             CoUninitialize();return 0;
         }
+        if(argc==4&&Text(argv[1])==L"disposable-user"){
+            // lusrmgr user CRUD with an INDEPENDENT NetUserGetInfo SAM readback (not the console readSetting path).
+            Text name=argv[2],token=argv[3];
+            if(token.size()!=32||token.find_first_not_of(L"0123456789abcdef")!=Text::npos||name!=L"OrosiTest"+token.substr(0,10))return 50;
+            const Text comment=L"Orosi lusrmgr test "+token;
+            createLocalUser({},name,L"P@ss-"+token,comment);
+            LPBYTE b=nullptr;if(NetUserGetInfo(nullptr,name.c_str(),1,&b)!=NERR_Success||!b)return 51;
+            auto u=reinterpret_cast<USER_INFO_1*>(b);Text gotComment=u->usri1_comment?u->usri1_comment:L"";DWORD priv=u->usri1_priv;NetApiBufferFree(b);
+            if(gotComment!=comment)return 52;
+            if(priv!=USER_PRIV_USER)return 53;
+            Row urow{name,L"User",{}};const Text updated=L"Updated-"+token;
+            writeSetting(Module::Users,{},urow,comment,updated);
+            LPBYTE b2=nullptr;if(NetUserGetInfo(nullptr,name.c_str(),1,&b2)!=NERR_Success||!b2)return 54;
+            Text c2=reinterpret_cast<USER_INFO_1*>(b2)->usri1_comment?reinterpret_cast<USER_INFO_1*>(b2)->usri1_comment:L"";NetApiBufferFree(b2);
+            if(c2!=updated)return 55;
+            deleteLocalUser({},name);
+            LPBYTE b3=nullptr;NET_API_STATUS gone=NetUserGetInfo(nullptr,name.c_str(),1,&b3);if(b3)NetApiBufferFree(b3);
+            if(gone!=NERR_UserNotFound)return 56;
+            std::wcout<<L"disposable-user independent readback ok: created+set+deleted "<<name<<std::endl;
+            CoUninitialize();return 0;
+        }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
         if(argc==2&&Text(argv[1])==L"loopback"){
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));wincheck(GetComputerNameW(name,&length)!=0,L"Local computer name");Target target{name,false};
