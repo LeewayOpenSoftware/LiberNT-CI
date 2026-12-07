@@ -28,13 +28,6 @@ std::wstring format(const wchar_t *fmt, ...)
     return buffer;
 }
 
-std::wstring lower(std::wstring s)
-{
-    for (auto &c : s)
-        c = static_cast<wchar_t>(towlower(c));
-    return s;
-}
-
 /* Text for an XPath/XML attribute or element body */
 std::wstring xml_escape(const std::wstring &s)
 {
