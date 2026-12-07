@@ -119,14 +119,6 @@ std::vector<DWORD> ids_of(const std::wstring &path, const std::wstring &xpath, b
     return ids;
 }
 
-bool contains(const std::vector<std::wstring> &list, const wchar_t *what)
-{
-    for (const auto &s : list)
-        if (!_wcsicmp(s.c_str(), what))
-            return true;
-    return false;
-}
-
 const TreeNode *find_node(const TreeNode &node, const std::wstring &name)
 {
     for (const auto &c : node.children)
