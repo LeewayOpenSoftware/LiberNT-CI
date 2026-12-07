@@ -49,19 +49,19 @@ bool register_all()
     good = set_dword(key, L"Enabled", 1) && set_dword(key, L"Type", 1) && set_string(key, L"OwningPublisher", PUBLISHER_GUID) &&
          set_dword(key, L"Isolation", 0) && set_dword(key, L"Retention", 0);
     RegCloseKey(key);
-    if (!ok || RegCreateKeyExW(HKEY_LOCAL_MACHINE, WINEVT L"\\Publishers\\" PUBLISHER_GUID, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr))
+    if (!good || RegCreateKeyExW(HKEY_LOCAL_MACHINE, WINEVT L"\\Publishers\\" PUBLISHER_GUID, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr))
         return false;
     good = set_string(key, nullptr, PUBLISHER_NAME) &&
          !RegCreateKeyExW(key, L"ChannelReferences", 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &refs, nullptr);
-    if (ok)
+    if (good)
     {
         good = !RegCreateKeyExW(refs, L"0", 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &ref, nullptr);
-        if (ok)
+        if (good)
         {
             good = set_string(ref, nullptr, CHANNEL) && set_dword(ref, L"Id", VALUE) && set_dword(ref, L"Flags", 0);
             RegCloseKey(ref);
         }
-        good = ok && set_dword(refs, L"Count", 1);
+        good = good && set_dword(refs, L"Count", 1);
         RegCloseKey(refs);
     }
     RegCloseKey(key);
