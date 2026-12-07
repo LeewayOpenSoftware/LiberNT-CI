@@ -17,7 +17,7 @@
 #include <optional>
 namespace orosi {
 namespace {
-enum Id {Tree=100,List,Search,Status,FilterLabel,Refresh=200,Properties,Editor,Connect,Local,Copy,Start,Stop,Open,Exit,ThemeSystem,ThemeLight,ThemeDark,MachineCerts,SaveConsole,InspectDocument,ReadPermissions,EnableTask,DisableTask,SelectChannel,LiveEvents,ImportCert,ExportCert,FilterLog=240,LogProps,ClearLog,SaveFiltered};
+enum Id {Tree=100,List,Search,Status,FilterLabel,Refresh=200,Properties,Editor,Connect,Local,Copy,Start,Stop,Open,Exit,ThemeSystem,ThemeLight,ThemeDark,MachineCerts,SaveConsole,InspectDocument,ReadPermissions,EnableTask,DisableTask,SelectChannel,LiveEvents,ImportCert,ExportCert,FilterLog=240,LogProps,ClearLog,SaveFiltered,EventXml};
 constexpr UINT Ready=WM_APP+1;
 struct Job{Module mode;Target target;unsigned serial;Text securityItem;};
 struct Response{Rows rows;Text error,securityItem,descriptor;};
@@ -63,7 +63,7 @@ public:
 private:
     const Snapin* active;Target target;WorkspaceView initial;std::shared_ptr<Worker> worker=std::make_shared<Worker>();
     HWND tree{},list{},search{},status{},label{},chart{},preview{};std::vector<NavNode> nav;size_t columns=0;CpuChart cpu;HFONT font{};HBRUSH brush{};int appearance=0;bool dark=false;UINT dpi=96;
-    Rows rows;std::vector<size_t> shown;Text failure;bool loading=false,live=false;
+    Rows rows;std::vector<size_t> shown;Text failure;bool loading=false,live=false,xmlView=false;
     Microsoft::WRL::ComPtr<IAccPropServices> acc;
     HWND child(int id,const wchar_t* cls,const wchar_t* title,DWORD style){
         HWND c=CreateWindowExW(0,cls,title,WS_VISIBLE|WS_CHILD|style,0,0,1,1,h,reinterpret_cast<HMENU>(INT_PTR(id)),nullptr,nullptr);
@@ -120,7 +120,7 @@ private:
     }
     void showPreview(){
         if(active->id!=Module::Events)return;Text text;
-        if(auto r=selected()){try{text=eventGeneral(target,*r);}catch(const Failure& f){text=describe(f);}}
+        if(auto r=selected()){try{text=xmlView?eventXml(target,*r):eventGeneral(target,*r);}catch(const Failure& f){text=describe(f);}}
         SetWindowTextW(preview,text.c_str());
     }
     static Text identity(const Row& r){Text result;constexpr wchar_t hex[]=L"0123456789abcdef";for(BYTE b:r.identity){result+=hex[b>>4];result+=hex[b&15];}return result;}
@@ -177,6 +177,7 @@ private:
         if(active->id==Module::Events&&(id==FilterLog||id==LogProps||id==ClearLog||id==SaveFiltered)){
             if(id==FilterLog){if(eventFilterDialog(h,target))refresh();}else if(id==LogProps)eventLogProperties(h,target);
             else if(id==ClearLog){if(eventClearLog(h,target))refresh();}else eventSaveFiltered(h,target);return;}
+        if(id==EventXml&&active->id==Module::Events){xmlView=!xmlView;showPreview();return;}
         if(id==SelectChannel&&active->id==Module::Events){if(chooseChannel(h,target))refresh();return;}
         if(id==LiveEvents&&active->id==Module::Events){live=!live;if(live)SetTimer(h,1,2000,nullptr);else KillTimer(h,1);return;}
         if((id==ImportCert||id==ExportCert)&&active->id==Module::Certificates){if(auto r=selected()){auto copy=*r;certificateFile(h,target,copy,id==ImportCert);refresh();}return;}
@@ -244,7 +245,8 @@ private:
                     cmd==CreateShare?active->id==Module::Shares:cmd<=DisableDevice?(active->id==Module::Devices&&selected()&&target.machine.empty()):
                     (active->id==Module::Tasks&&selected());
                 EnableMenuItem(menu,cmd,MF_BYCOMMAND|(yes?MF_ENABLED:MF_GRAYED));}
-            for(int cmd:{SelectChannel,LiveEvents,FilterLog,LogProps,ClearLog,SaveFiltered})EnableMenuItem(menu,cmd,MF_BYCOMMAND|(active->id==Module::Events?MF_ENABLED:MF_GRAYED));
+            for(int cmd:{SelectChannel,LiveEvents,FilterLog,LogProps,ClearLog,SaveFiltered,EventXml})EnableMenuItem(menu,cmd,MF_BYCOMMAND|(active->id==Module::Events?MF_ENABLED:MF_GRAYED));
+            CheckMenuItem(menu,EventXml,MF_BYCOMMAND|(active->id==Module::Events&&xmlView?MF_CHECKED:MF_UNCHECKED));
             CheckMenuItem(menu,LiveEvents,MF_BYCOMMAND|(active->id==Module::Events&&live?MF_CHECKED:MF_UNCHECKED));
             for(int cmd:{ImportCert,ExportCert})EnableMenuItem(menu,cmd,MF_BYCOMMAND|(active->id==Module::Certificates&&selected()?MF_ENABLED:MF_GRAYED));
             EnableMenuItem(menu,ReadPermissions,MF_BYCOMMAND|(selected()&&hasPermissions(active->id)?MF_ENABLED:MF_GRAYED));

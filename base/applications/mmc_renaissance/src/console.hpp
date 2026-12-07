@@ -58,6 +58,7 @@ bool eventFilterDialog(HWND,Target&);
 void eventLogProperties(HWND,const Target&);
 bool eventClearLog(HWND,const Target&);
 void eventSaveFiltered(HWND,const Target&);
+Text eventXml(const Target&,const Row&);
 bool chooseChannel(HWND,Target&);
 void certificateFile(HWND,const Target&,const Row&,bool);
 void nativeAction(HWND,Module,const Target&,const Row*,const Rows&);

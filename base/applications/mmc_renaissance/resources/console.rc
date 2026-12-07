@@ -41,6 +41,7 @@ BEGIN
   MENUITEM "Log properties...",241
   MENUITEM "Clear log...",242
   MENUITEM "Save filtered log file as...",243
+  MENUITEM "Show event details as XML",244
   MENUITEM "Import certificate into selected store...",221
   MENUITEM "Export selected certificate...",222
   MENUITEM "Create local group...",223

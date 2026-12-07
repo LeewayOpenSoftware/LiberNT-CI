@@ -124,6 +124,37 @@ void eventLogProperties(HWND owner,const Target& t){
     DialogBoxParamW(nullptr,MAKEINTRESOURCEW(11),owner,propsProc,reinterpret_cast<LPARAM>(&st));
 }
 
+// The selected record's XML, indented (the Details tab of Event Properties)
+Text eventXml(const Target& t,const Row& row){
+    if(!t.machine.empty())throw Failure{L"Local event XML only",ERROR_NOT_SUPPORTED,false};
+    if(row.identity.size()!=sizeof(ULONGLONG))return {};
+    ULONGLONG id=0;memcpy(&id,row.identity.data(),sizeof(id));
+    orosi::evt::Reader reader;
+    if(!reader.open(t.channel,L"*[System[EventRecordID="+std::to_wstring(id)+L"]]",true))throw Failure{L"Query selected event",GetLastError(),false};
+    std::vector<orosi::evt::Event> found;
+    if(!reader.next(1,found))throw Failure{L"Retrieve selected event",GetLastError(),false};
+    Text raw=orosi::evt::event_xml(found[0]),out;int depth=0;
+    for(size_t i=0;i<raw.size();++i){
+        if(raw[i]==L'<'&&i+1<raw.size()){
+            bool closing=raw[i+1]==L'/';
+            if(closing&&depth>0)--depth;
+            if(!out.empty()){out+=L"\r\n";out.append(size_t(depth)*2,L' ');}
+            size_t end=raw.find(L'>',i);if(end==Text::npos)end=raw.size()-1;
+            bool selfClosing=end>i&&raw[end-1]==L'/';
+            Text tag=raw.substr(i,end-i+1);
+            // an element with only text: keep <a>text</a> on one line
+            if(!closing&&!selfClosing&&raw[i+1]!=L'?'&&end+1<raw.size()&&raw[end+1]!=L'<'){
+                size_t close=raw.find(L"</",end+1);
+                if(close!=Text::npos){size_t cend=raw.find(L'>',close);
+                    if(cend!=Text::npos){out+=raw.substr(i,cend-i+1);i=cend;continue;}}
+            }
+            out+=tag;i=end;
+            if(!closing&&!selfClosing&&raw[i-0]!=L'?'&&tag[1]!=L'?'&&tag[1]!=L'!')++depth;
+        }
+    }
+    return out;
+}
+
 bool eventClearLog(HWND owner,const Target& t){
     localOnly(t,L"Local log clear only");
     Text ask=L"Do you want to save the events in \""+t.channel+L"\" before clearing them?\r\n\r\nYes: Save and Clear     No: Clear     Cancel: keep the log";
