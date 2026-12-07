@@ -17,7 +17,7 @@
 #include <optional>
 namespace orosi {
 namespace {
-enum Id {Tree=100,List,Search,Status,FilterLabel,Refresh=200,Properties,Editor,Connect,Local,Copy,Start,Stop,Open,Exit,ThemeSystem,ThemeLight,ThemeDark,MachineCerts,SaveConsole,InspectDocument,ReadPermissions,EnableTask,DisableTask,SelectChannel,LiveEvents,ImportCert,ExportCert,FilterLog=240,LogProps,ClearLog,SaveFiltered,EventXml};
+enum Id {Tree=100,List,Search,Status,FilterLabel,Refresh=200,Properties,Editor,Connect,Local,Copy,Start,Stop,Open,Exit,ThemeSystem,ThemeLight,ThemeDark,MachineCerts,SaveConsole,InspectDocument,ReadPermissions,EnableTask,DisableTask,SelectChannel,LiveEvents,ImportCert,ExportCert,FilterLog=240,LogProps,ClearLog,SaveFiltered,EventXml,CreateView};
 constexpr UINT Ready=WM_APP+1;
 struct Job{Module mode;Target target;unsigned serial;Text securityItem;};
 struct Response{Rows rows;Text error,securityItem,descriptor;};
@@ -160,7 +160,7 @@ private:
         for(size_t i=0;i<rows.size();++i){auto& v=rows[i];if(!category.empty()&&_wcsicmp(v.type.c_str(),category.c_str()))continue;bool hit=match(v.name)||match(v.type)||match(v.value);for(auto& c:v.cells)hit=hit||match(c);if(hit)shown.push_back(i);}
         ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);ListView_SetItemCountEx(list,int(shown.size()),0);InvalidateRect(list,nullptr,FALSE);
         Text msg=loading?L"Reading system data…":!failure.empty()?failure:std::to_wstring(shown.size())+L" of "+std::to_wstring(rows.size())+L" returned items";
-        if(!loading&&failure.empty()&&active->id==Module::Events)msg+=L" · latest 128 records · "+target.channel+(target.xpath==L"*"?Text{}:Text(L" · filtered"));
+        if(!loading&&failure.empty()&&active->id==Module::Events)msg+=L" · up to 4096 records · "+target.channel+(target.xpath==L"*"?Text{}:Text(L" · filtered"));
         if(rows.size()>=4096)msg+=L" · result limit reached";
         SetWindowTextW(status,msg.c_str());NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,status,OBJID_CLIENT,CHILDID_SELF);
     }
@@ -178,6 +178,7 @@ private:
         if(active->id==Module::Events&&(id==FilterLog||id==LogProps||id==ClearLog||id==SaveFiltered)){
             if(id==FilterLog){if(eventFilterDialog(h,target))refresh();}else if(id==LogProps)eventLogProperties(h,target);
             else if(id==ClearLog){if(eventClearLog(h,target))refresh();}else eventSaveFiltered(h,target);return;}
+        if(id==CreateView&&active->id==Module::Events){if(eventCreateView(h,target)){buildTree(*active);refresh();}return;}
         if(id==EventXml&&active->id==Module::Events){xmlView=!xmlView;showPreview();return;}
         if(id==SelectChannel&&active->id==Module::Events){if(chooseChannel(h,target))refresh();return;}
         if(id==LiveEvents&&active->id==Module::Events){live=!live;if(live)SetTimer(h,1,2000,nullptr);else KillTimer(h,1);return;}
@@ -246,7 +247,7 @@ private:
                     cmd==CreateShare?active->id==Module::Shares:cmd<=DisableDevice?(active->id==Module::Devices&&selected()&&target.machine.empty()):
                     (active->id==Module::Tasks&&selected());
                 EnableMenuItem(menu,cmd,MF_BYCOMMAND|(yes?MF_ENABLED:MF_GRAYED));}
-            for(int cmd:{SelectChannel,LiveEvents,FilterLog,LogProps,ClearLog,SaveFiltered,EventXml})EnableMenuItem(menu,cmd,MF_BYCOMMAND|(active->id==Module::Events?MF_ENABLED:MF_GRAYED));
+            for(int cmd:{SelectChannel,LiveEvents,FilterLog,LogProps,ClearLog,SaveFiltered,EventXml,CreateView})EnableMenuItem(menu,cmd,MF_BYCOMMAND|(active->id==Module::Events?MF_ENABLED:MF_GRAYED));
             CheckMenuItem(menu,EventXml,MF_BYCOMMAND|(active->id==Module::Events&&xmlView?MF_CHECKED:MF_UNCHECKED));
             CheckMenuItem(menu,LiveEvents,MF_BYCOMMAND|(active->id==Module::Events&&live?MF_CHECKED:MF_UNCHECKED));
             for(int cmd:{ImportCert,ExportCert})EnableMenuItem(menu,cmd,MF_BYCOMMAND|(active->id==Module::Certificates&&selected()?MF_ENABLED:MF_GRAYED));

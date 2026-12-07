@@ -58,6 +58,7 @@ add_mmc_renaissance_program(mmc_renaissance win32gui src/main.cpp src/window.cpp
 
 # The delivery's regression programs, for the Orosi VM legs.
 add_mmc_renaissance_program(mmc_renaissance_provider_tests win32cui tests/providers.cpp resources/console.rc)
+add_mmc_renaissance_program(mmc_renaissance_event_tests win32cui tests/events.cpp resources/console.rc)
 add_mmc_renaissance_program(mmc_renaissance_compatibility_tests win32cui tests/compatibility.cpp resources/console.rc)
 # Independent COM host lifecycle (default mode); the "services" mode is Windows reference testing only.
 add_mmc_renaissance_program(mmc_renaissance_host_tests win32cui tests/host.cpp resources/console.rc)
@@ -82,6 +83,7 @@ endforeach()
 
 # The regression programs stay under orosi_platform for the VM legs.
 foreach(_mr_target mmc_renaissance_provider_tests mmc_renaissance_compatibility_tests
-                   mmc_renaissance_host_tests mmc_renaissance_window_tests)
+                   mmc_renaissance_host_tests mmc_renaissance_window_tests
+                   mmc_renaissance_event_tests)
     add_cd_file(TARGET ${_mr_target} DESTINATION reactos/system32/orosi_platform FOR all)
 endforeach()

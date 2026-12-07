@@ -149,11 +149,13 @@ Rows events(const Target& t,const Cancel& stop){
         EVT_RPC_LOGIN login{};login.Server=const_cast<LPWSTR>(t.machine.c_str());login.Flags=EvtRpcLoginAuthDefault;
         session=EvtOpenSession(EvtRpcLogin,&login,0,0);wincheck(session!=nullptr,L"Open remote event session");}
     Owner<EVT_HANDLE,EvtClose> connection(session);
-    Owner<EVT_HANDLE,EvtClose> q(EvtQuery(session,t.channel.c_str(),t.xpath.c_str(),(t.logFile?EvtQueryFilePath:EvtQueryChannelPath)|EvtQueryReverseDirection));
+    bool view=!t.logFile&&t.channel.rfind(L"view:",0)==0;Text viewQuery=view?customViewQuery(t.channel.substr(5)):Text{};
+    if(view&&viewQuery.empty())throw Failure{L"Load custom view",ERROR_NOT_FOUND,false};
+    Owner<EVT_HANDLE,EvtClose> q(EvtQuery(session,view?nullptr:t.channel.c_str(),view?viewQuery.c_str():t.xpath.c_str(),(view?EvtQueryChannelPath:t.logFile?EvtQueryFilePath:EvtQueryChannelPath)|EvtQueryReverseDirection));
     wincheck(q.p!=nullptr,L"Query System event log");
     Owner<EVT_HANDLE,EvtClose> context(EvtCreateRenderContext(0,nullptr,EvtRenderContextSystem));
     wincheck(context.p!=nullptr,L"Create event render context");Rows out;
-    while(out.size()<128){checkpoint(stop);EVT_HANDLE e=nullptr;DWORD count=0;
+    while(out.size()<4096){checkpoint(stop);EVT_HANDLE e=nullptr;DWORD count=0;
         if(!EvtNext(q.p,1,&e,2000,0,&count)){if(GetLastError()==ERROR_NO_MORE_ITEMS)break;wincheck(false,L"Read System event");}
         Owner<EVT_HANDLE,EvtClose> entry(e);DWORD bytes=0,n=0;EvtRender(context.p,e,EvtRenderEventValues,0,nullptr,&bytes,&n);
         if(GetLastError()!=ERROR_INSUFFICIENT_BUFFER||bytes>4*1024*1024)wincheck(false,L"Read event properties");
@@ -165,6 +167,8 @@ Rows events(const Target& t,const Cancel& stop){
             FILETIME ft{timestamp.LowPart,timestamp.HighPart};SYSTEMTIME utc{};wchar_t date[40]{};
             if(FileTimeToSystemTime(&ft,&utc)){swprintf_s(date,L"  %04u-%02u-%02u %02u:%02u:%02u UTC",utc.wYear,utc.wMonth,utc.wDay,utc.wHour,utc.wMinute,utc.wSecond);description+=date;}
             auto record=p[EvtSystemEventRecordId].UInt64Val;std::vector<BYTE> identity(sizeof(record));memcpy(identity.data(),&record,sizeof(record));
+            if(n>EvtSystemChannel&&p[EvtSystemChannel].Type==EvtVarTypeString&&p[EvtSystemChannel].StringVal){ // the channel travels with the record: a custom view spans several
+                Text own=p[EvtSystemChannel].StringVal;identity.resize(sizeof(record)+own.size()*sizeof(wchar_t));memcpy(identity.data()+sizeof(record),own.data(),own.size()*sizeof(wchar_t));}
             Text source=p[EvtSystemProviderName].Type==EvtVarTypeString&&p[EvtSystemProviderName].StringVal?p[EvtSystemProviderName].StringVal:L"";
             BYTE level=p[EvtSystemLevel].Type==EvtVarTypeByte?p[EvtSystemLevel].ByteVal:0;USHORT task=p[EvtSystemTask].Type==EvtVarTypeUInt16?p[EvtSystemTask].UInt16Val:0;
             const wchar_t* levels[]={L"Information",L"Critical",L"Error",L"Warning",L"Information",L"Verbose"};

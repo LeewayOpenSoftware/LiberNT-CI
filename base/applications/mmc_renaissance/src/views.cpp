@@ -47,6 +47,8 @@ std::vector<NavNode> navigation(const Snapin& entry,const Target& t){
     }
     if(entry.id==Module::Events){
         int root=add(Module::Events,L"Event Viewer ("+local(t)+L")",-1,t.logFile?Text{}:Text(L"System"));
+        int views=add(Module::Events,L"Custom Views",root,t.logFile?Text{}:Text(L"System"));
+        if(t.machine.empty())for(auto& name:customViewNames())add(Module::Events,name,views,L"view:"+name);
         int logs=add(Module::Events,L"Windows Logs",root,L"System");
         for(auto c:{L"Application",L"Security",L"Setup",L"System",L"ForwardedEvents"})add(Module::Events,wcscmp(c,L"ForwardedEvents")?c:L"Forwarded Events",logs,c);
         int apps=add(Module::Events,L"Applications and Services Logs",root,L"System");
@@ -81,11 +83,12 @@ std::vector<NavNode> navigation(const Snapin& entry,const Target& t){
     nav.push_back({&entry,title,{},-1});return nav;
 }
 Text eventGeneral(const Target& t,const Row& row){
-    if(row.identity.size()!=sizeof(ULONGLONG))return {};
-    ULONGLONG id=0;memcpy(&id,row.identity.data(),sizeof(id));auto query=L"*[System[EventRecordID="+std::to_wstring(id)+L"]]";
+    if(row.identity.size()<sizeof(ULONGLONG))return {};
+    ULONGLONG id=0;memcpy(&id,row.identity.data(),sizeof(id));
+    Text chan=t.channel;if(!t.logFile&&row.identity.size()>sizeof(id))chan.assign(reinterpret_cast<const wchar_t*>(row.identity.data()+sizeof(id)),(row.identity.size()-sizeof(id))/sizeof(wchar_t));auto query=L"*[System[EventRecordID="+std::to_wstring(id)+L"]]";
     Handle server{nullptr};
     if(!t.machine.empty()){EVT_RPC_LOGIN login{};login.Server=const_cast<LPWSTR>(t.machine.c_str());login.Flags=EvtRpcLoginAuthDefault;server.p=EvtOpenSession(EvtRpcLogin,&login,0,0);wincheck(server.p!=nullptr,L"Connect to event service");}
-    Handle q{EvtQuery(server.p,t.channel.c_str(),query.c_str(),t.logFile?EvtQueryFilePath:EvtQueryChannelPath)};wincheck(q.p!=nullptr,L"Query selected event");
+    Handle q{EvtQuery(server.p,chan.c_str(),query.c_str(),t.logFile?EvtQueryFilePath:EvtQueryChannelPath)};wincheck(q.p!=nullptr,L"Query selected event");
     Handle event{};DWORD count=0;wincheck(EvtNext(q.p,1,&event.p,3000,0,&count)!=FALSE,L"Retrieve selected event");
     Text message;
     if(Handle meta{EvtOpenPublisherMetadata(server.p,row.name.c_str(),nullptr,0,0)};meta.p){
@@ -112,7 +115,7 @@ Text eventGeneral(const Target& t,const Row& row){
                 if(LookupAccountSidW(t.machine.empty()?nullptr:t.machine.c_str(),v[EvtSystemUserID].SidVal,name,&a,domain,&b,&use))user=(*domain?Text(domain)+L"\\":Text{})+name;
                 else{LPWSTR s=nullptr;if(ConvertSidToStringSidW(v[EvtSystemUserID].SidVal,&s)){user=s;LocalFree(s);}}}}}
     auto& c=row.cells;auto cell=[&](size_t i){return i<c.size()?c[i]:Text{};};
-    return message+L"\r\n\r\nLog Name:\t"+t.channel+L"\r\nSource:\t\t"+row.name+L"\r\nLogged:\t\t"+cell(1)+L"\r\nEvent ID:\t"+cell(3)+L"\r\nTask Category:\t"+cell(4)+
+    return message+L"\r\n\r\nLog Name:\t"+chan+L"\r\nSource:\t\t"+row.name+L"\r\nLogged:\t\t"+cell(1)+L"\r\nEvent ID:\t"+cell(3)+L"\r\nTask Category:\t"+cell(4)+
         L"\r\nLevel:\t\t"+cell(0)+L"\r\nUser:\t\t"+(user.empty()?L"N/A":user)+L"\r\nComputer:\t"+computer;
 }
 }

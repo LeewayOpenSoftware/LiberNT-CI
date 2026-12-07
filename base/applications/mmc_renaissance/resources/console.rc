@@ -42,6 +42,7 @@ BEGIN
   MENUITEM "Clear log...",242
   MENUITEM "Save filtered log file as...",243
   MENUITEM "Show event details as XML",244
+  MENUITEM "Create custom view from the current filter...",245
   MENUITEM "Import certificate into selected store...",221
   MENUITEM "Export selected certificate...",222
   MENUITEM "Create local group...",223
@@ -206,4 +207,16 @@ BEGIN
  AUTORADIOBUTTON "Do &not overwrite events (Clear logs manually)",129,16,156,280,10
  DEFPUSHBUTTON "OK",IDOK,198,172,52,14
  PUSHBUTTON "Cancel",IDCANCEL,254,172,52,14
+END
+12 DIALOGEX 0,0,260,86
+STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
+CAPTION "Create Custom View"
+FONT 9,"Segoe UI"
+BEGIN
+ LTEXT "&Name:",-1,8,10,44,10
+ EDITTEXT 50,56,8,196,14,ES_AUTOHSCROLL
+ LTEXT "&Description:",-1,8,30,44,10
+ EDITTEXT 51,56,28,196,14,ES_AUTOHSCROLL
+ DEFPUSHBUTTON "OK",IDOK,148,62,52,16
+ PUSHBUTTON "Cancel",IDCANCEL,204,62,48,16
 END

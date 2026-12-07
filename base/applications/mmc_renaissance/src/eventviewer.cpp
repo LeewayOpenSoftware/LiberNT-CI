@@ -5,6 +5,7 @@
 #include <commdlg.h>
 #include <cwctype>
 #include <map>
+#include <algorithm>
 
 namespace orosi {
 namespace {
@@ -109,6 +110,22 @@ void localOnly(const Target& t,const wchar_t* what){
     if(!t.machine.empty())throw Failure{what,ERROR_NOT_SUPPORTED,false};
 }
 
+bool isView(const Target& t){return !t.logFile&&t.channel.rfind(L"view:",0)==0;}
+
+struct NameState{Text name,description;};
+
+INT_PTR CALLBACK viewProc(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){SetWindowLongPtrW(h,DWLP_USER,lp);SendDlgItemMessageW(h,50,EM_SETLIMITTEXT,64,0);SendDlgItemMessageW(h,51,EM_SETLIMITTEXT,256,0);return TRUE;}
+    if(m==WM_COMMAND){
+        if(LOWORD(wp)==IDOK){auto* st=reinterpret_cast<NameState*>(GetWindowLongPtrW(h,DWLP_USER));st->name=field(h,50);st->description=field(h,51);
+            if(st->name.empty()||st->name.find_first_of(L"\\/:*?\"<>|")!=Text::npos){
+                MessageBoxW(h,L"Give the view a name without any of the characters \\ / : * ? \" < > |",L"Create Custom View",MB_ICONWARNING);return TRUE;}
+            EndDialog(h,IDOK);return TRUE;}
+        if(LOWORD(wp)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
+    }
+    return FALSE;
+}
+
 }
 
 bool eventFilterDialog(HWND owner,Target& t){
@@ -119,7 +136,7 @@ bool eventFilterDialog(HWND owner,Target& t){
 
 void eventLogProperties(HWND owner,const Target& t){
     localOnly(t,L"Local log properties only");
-    if(t.logFile)throw Failure{L"A saved log file has no log properties",ERROR_NOT_SUPPORTED,false};
+    if(t.logFile||isView(t))throw Failure{L"Only a log has log properties",ERROR_NOT_SUPPORTED,false};
     PropsState st;
     if(!orosi::evt::get_properties(t.channel,st.props))throw Failure{L"Read log properties",GetLastError(),false};
     DialogBoxParamW(nullptr,MAKEINTRESOURCEW(11),owner,propsProc,reinterpret_cast<LPARAM>(&st));
@@ -128,10 +145,11 @@ void eventLogProperties(HWND owner,const Target& t){
 // The selected record's XML, indented (the Details tab of Event Properties)
 Text eventXml(const Target& t,const Row& row){
     if(!t.machine.empty())throw Failure{L"Local event XML only",ERROR_NOT_SUPPORTED,false};
-    if(row.identity.size()!=sizeof(ULONGLONG))return {};
+    if(row.identity.size()<sizeof(ULONGLONG))return {};
     ULONGLONG id=0;memcpy(&id,row.identity.data(),sizeof(id));
+    Text chan=t.channel;if(!t.logFile&&row.identity.size()>sizeof(id))chan.assign(reinterpret_cast<const wchar_t*>(row.identity.data()+sizeof(id)),(row.identity.size()-sizeof(id))/sizeof(wchar_t));
     orosi::evt::Reader reader;
-    if(!reader.open(t.channel,L"*[System[EventRecordID="+std::to_wstring(id)+L"]]",true,t.logFile))throw Failure{L"Query selected event",GetLastError(),false};
+    if(!reader.open(chan,L"*[System[EventRecordID="+std::to_wstring(id)+L"]]",true,t.logFile))throw Failure{L"Query selected event",GetLastError(),false};
     std::vector<orosi::evt::Event> found;
     if(!reader.next(1,found))throw Failure{L"Retrieve selected event",GetLastError(),false};
     Text raw=orosi::evt::event_xml(found[0]),out;int depth=0;
@@ -156,9 +174,46 @@ Text eventXml(const Target& t,const Row& row){
     return out;
 }
 
+Text customViewsDir(){
+    wchar_t base[MAX_PATH]{};DWORD n=GetEnvironmentVariableW(L"ProgramData",base,MAX_PATH);
+    if(!n||n>=MAX_PATH)return {};
+    return Text(base)+L"\\Microsoft\\Event Viewer\\Views";
+}
+
+std::vector<Text> customViewNames(){
+    std::vector<Text> names;std::vector<std::pair<Text,Text>> views;
+    auto dir=customViewsDir();
+    if(!dir.empty()&&orosi::evt::load_views(dir,views))for(auto& v:views)names.push_back(v.first);
+    std::sort(names.begin(),names.end(),[](const Text& a,const Text& b){return _wcsicmp(a.c_str(),b.c_str())<0;});
+    return names;
+}
+
+Text customViewQuery(const Text& name){
+    std::vector<std::pair<Text,Text>> views;auto dir=customViewsDir();
+    if(!dir.empty()&&orosi::evt::load_views(dir,views))for(auto& v:views)if(v.first==name)return v.second;
+    return {};
+}
+
+// "Create Custom View" from the log and filter on screen
+bool eventCreateView(HWND owner,const Target& t){
+    localOnly(t,L"Local custom views only");
+    if(t.logFile||isView(t))throw Failure{L"Create a custom view from a log, not from a saved log or another view",ERROR_NOT_SUPPORTED,false};
+    NameState st;
+    if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(12),owner,viewProc,reinterpret_cast<LPARAM>(&st))!=IDOK)return false;
+    orosi::evt::View view;view.name=st.name;view.description=st.description;view.channels={t.channel};
+    auto it=remembered().find(t.channel);
+    if(it!=remembered().end()&&orosi::evt::to_xpath(it->second)==t.xpath)view.filter=it->second;
+    auto dir=customViewsDir();
+    if(dir.empty())throw Failure{L"Locate the custom views folder",ERROR_PATH_NOT_FOUND,false};
+    // the folder chain under ProgramData
+    for(size_t pos=dir.find(L'\\',3);pos!=Text::npos;pos=dir.find(L'\\',pos+1))CreateDirectoryW(dir.substr(0,pos).c_str(),nullptr);
+    if(!orosi::evt::save_view(dir,view))throw Failure{L"Save custom view",GetLastError(),false};
+    return true;
+}
+
 bool eventClearLog(HWND owner,const Target& t){
     localOnly(t,L"Local log clear only");
-    if(t.logFile)throw Failure{L"A saved log file cannot be cleared",ERROR_NOT_SUPPORTED,false};
+    if(t.logFile||isView(t))throw Failure{L"Only a log can be cleared",ERROR_NOT_SUPPORTED,false};
     Text ask=L"Do you want to save the events in \""+t.channel+L"\" before clearing them?\r\n\r\nYes: Save and Clear     No: Clear     Cancel: keep the log";
     int r=MessageBoxW(owner,ask.c_str(),L"Clear Log",MB_YESNOCANCEL|MB_ICONQUESTION);
     if(r==IDCANCEL)return false;
@@ -170,6 +225,7 @@ bool eventClearLog(HWND owner,const Target& t){
 
 void eventSaveFiltered(HWND owner,const Target& t){
     localOnly(t,L"Local event export only");
+    if(isView(t))throw Failure{L"Save a log's events, not a custom view",ERROR_NOT_SUPPORTED,false};
     auto path=savePath(owner,L"Save filtered log file as");if(path.empty())return;
     if(!orosi::evt::export_log(t.channel,t.xpath,path,t.logFile))throw Failure{L"Save filtered log file",GetLastError(),false};
 }
