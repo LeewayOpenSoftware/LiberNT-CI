@@ -3,9 +3,9 @@
 
 #define WIN32_NO_STATUS
 #include <windows.h>
-#include <strsafe.h>
 #include <atlbase.h>
 #include <atlcom.h>
+#include <strsafe.h> /* after atlbase.h, which pulls in tchar.h */
 #include <gpedit.h>
 #include "pol.hpp"
 #include "resource.h"
