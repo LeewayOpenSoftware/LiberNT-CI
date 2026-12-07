@@ -30,12 +30,12 @@ list(REMOVE_ITEM _mr_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/window.cpp)
 
-add_library(mmc_renaissance_core STATIC ${_mr_sources})
+add_library(mmc_renaissance_core STATIC ${_mr_sources} ${REACTOS_SOURCE_DIR}/base/applications/mscutils/evtmodel/evtmodel.cpp)
 set_property(TARGET mmc_renaissance_core PROPERTY CXX_STANDARD 20)
 set_property(TARGET mmc_renaissance_core PROPERTY CXX_STANDARD_REQUIRED ON)
 set_target_cpp_properties(mmc_renaissance_core WITH_EXCEPTIONS WITH_RTTI)
 target_compile_definitions(mmc_renaissance_core PUBLIC UNICODE _UNICODE NOMINMAX)
-target_include_directories(mmc_renaissance_core PUBLIC src ${_mr_mirror}/anchor
+target_include_directories(mmc_renaissance_core PUBLIC src ${_mr_mirror}/anchor ${REACTOS_SOURCE_DIR}/base/applications/mscutils/evtmodel
     PRIVATE ${_mr_mirror}/upstream/base/applications/msinfo32)
 # The delivery is compiled as handed over; its one -Werror finding (settings.cpp:18) goes back to Codex.
 target_compile_options(mmc_renaissance_core PRIVATE -Wno-misleading-indentation)

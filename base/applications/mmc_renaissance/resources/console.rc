@@ -37,6 +37,10 @@ BEGIN
   MENUITEM "&Disable selected task...",218
   MENUITEM "Select event channel...",219
   MENUITEM "Live event updates",220
+  MENUITEM "Filter current log...",240
+  MENUITEM "Log properties...",241
+  MENUITEM "Clear log...",242
+  MENUITEM "Save filtered log file as...",243
   MENUITEM "Import certificate into selected store...",221
   MENUITEM "Export selected certificate...",222
   MENUITEM "Create local group...",223
@@ -152,3 +156,53 @@ END
 #include "../upstream/base/applications/msinfo32/lang/en-US.rc"
 #include "../upstream/base/applications/msinfo32/lang/ja-JP.rc"
 #include "../upstream/base/applications/msinfo32/lang/zh-CN.rc"
+10 DIALOGEX 0,0,300,170
+STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
+CAPTION "Filter Current Log"
+FONT 9,"Segoe UI"
+BEGIN
+ LTEXT "Event level:",-1,8,8,60,10
+ AUTOCHECKBOX "C&ritical",101,70,8,50,10
+ AUTOCHECKBOX "&Error",102,124,8,40,10
+ AUTOCHECKBOX "&Warning",103,168,8,50,10
+ AUTOCHECKBOX "&Information",104,70,22,56,10
+ AUTOCHECKBOX "Ver&bose",105,130,22,50,10
+ LTEXT "&Logged:",-1,8,40,60,10
+ COMBOBOX 112,70,38,150,80,CBS_DROPDOWNLIST|WS_VSCROLL
+ LTEXT "Event so&urces:",-1,8,58,60,10
+ EDITTEXT 110,70,56,222,14,ES_AUTOHSCROLL
+ LTEXT "Event &IDs (1,3,5-99,-76):",-1,8,76,60,20
+ EDITTEXT 111,70,76,222,14,ES_AUTOHSCROLL
+ LTEXT "&Keywords (hex mask):",-1,8,98,60,20
+ EDITTEXT 113,70,98,222,14,ES_AUTOHSCROLL
+ LTEXT "Task categories (numbers, comma separated):",-1,8,120,60,20
+ EDITTEXT 114,70,120,222,14,ES_AUTOHSCROLL
+ PUSHBUTTON "C&lear",115,8,148,52,16
+ DEFPUSHBUTTON "OK",IDOK,184,148,52,16
+ PUSHBUTTON "Cancel",IDCANCEL,240,148,52,16
+END
+11 DIALOGEX 0,0,310,190
+STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
+CAPTION "Log Properties"
+FONT 9,"Segoe UI"
+BEGIN
+ LTEXT "Full Name:",-1,8,8,54,10
+ LTEXT "",120,66,8,236,10
+ LTEXT "Log path:",-1,8,22,54,10
+ LTEXT "",121,66,22,236,20
+ LTEXT "Log size:",-1,8,44,54,10
+ LTEXT "",122,66,44,236,10
+ LTEXT "Records:",-1,8,56,54,10
+ LTEXT "",123,66,56,236,10
+ LTEXT "Modified:",-1,8,68,54,10
+ LTEXT "",124,66,68,236,10
+ AUTOCHECKBOX "&Enable logging",125,8,86,150,10
+ LTEXT "&Maximum log size (KB):",-1,8,102,90,10
+ EDITTEXT 126,100,100,60,14,ES_AUTOHSCROLL|ES_NUMBER
+ LTEXT "When maximum event log size is reached:",-1,8,120,200,10
+ AUTORADIOBUTTON "&Overwrite events as needed (oldest events first)",127,16,132,280,10,WS_GROUP
+ AUTORADIOBUTTON "&Archive the log when full, do not overwrite events",128,16,144,280,10
+ AUTORADIOBUTTON "Do &not overwrite events (Clear logs manually)",129,16,156,280,10
+ DEFPUSHBUTTON "OK",IDOK,198,172,52,14
+ PUSHBUTTON "Cancel",IDCANCEL,254,172,52,14
+END

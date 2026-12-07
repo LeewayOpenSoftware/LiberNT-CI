@@ -1,0 +1,144 @@
+// Orosi: Event Viewer operations (Filter Current Log, Log Properties, Clear Log, Save Filtered Log File,
+// event XML) over the evtmodel library. C++20; the dialogs are resources 10 and 11 of console.rc.
+#include "console.hpp"
+#include "evtmodel.hpp"
+#include <commdlg.h>
+#include <cwctype>
+#include <map>
+
+namespace orosi {
+namespace {
+
+Text field(HWND d,int id){wchar_t b[1024]{};GetDlgItemTextW(d,id,b,1024);return b;}
+
+std::vector<Text> split(const Text& s){
+    std::vector<Text> out;size_t i=0;
+    while(i<=s.size()){size_t j=s.find(L',',i);if(j==Text::npos)j=s.size();
+        size_t a=i,b=j;while(a<b&&iswspace(s[a]))++a;while(b>a&&iswspace(s[b-1]))--b;
+        if(b>a)out.emplace_back(s.substr(a,b-a));i=j+1;}
+    return out;
+}
+
+// What the dialog showed last, per channel, so reopening it starts from the active filter
+std::map<Text,orosi::evt::Filter>& remembered(){static std::map<Text,orosi::evt::Filter> m;return m;}
+
+struct FilterState{Target* target;};
+
+INT_PTR CALLBACK filterProc(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    using orosi::evt::Filter;using orosi::evt::TimeRange;
+    if(m==WM_INITDIALOG){
+        SetWindowLongPtrW(h,DWLP_USER,lp);auto* st=reinterpret_cast<FilterState*>(lp);
+        for(const wchar_t* s:{L"Any time",L"Last hour",L"Last 12 hours",L"Last 24 hours",L"Last 7 days",L"Last 30 days"})
+            SendDlgItemMessageW(h,112,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(s));
+        Filter f;auto it=remembered().find(st->target->channel);
+        if(it!=remembered().end()&&orosi::evt::to_xpath(it->second)==st->target->xpath)f=it->second;
+        for(unsigned level=1;level<=5;++level)CheckDlgButton(h,100+level,(f.levels&(1u<<level))?BST_CHECKED:BST_UNCHECKED);
+        SendDlgItemMessageW(h,112,CB_SETCURSEL,static_cast<WPARAM>(f.time),0);
+        Text sources;for(auto& s:f.sources)sources+=(sources.empty()?L"":L", ")+s;SetDlgItemTextW(h,110,sources.c_str());
+        SetDlgItemTextW(h,111,f.event_ids.c_str());
+        if(f.keywords){wchar_t k[32];swprintf_s(k,L"%I64x",static_cast<unsigned long long>(f.keywords));SetDlgItemTextW(h,113,k);}
+        Text tasks;for(auto t:f.tasks)tasks+=(tasks.empty()?L"":L", ")+std::to_wstring(t);SetDlgItemTextW(h,114,tasks.c_str());
+        return TRUE;}
+    if(m==WM_COMMAND){
+        switch(LOWORD(wp)){
+        case 115:
+            for(int i=101;i<=105;++i)CheckDlgButton(h,i,BST_UNCHECKED);
+            SendDlgItemMessageW(h,112,CB_SETCURSEL,0,0);for(int i=110;i<=114;++i)if(i!=112)SetDlgItemTextW(h,i,L"");
+            return TRUE;
+        case IDOK:{
+            auto* st=reinterpret_cast<FilterState*>(GetWindowLongPtrW(h,DWLP_USER));Filter f;
+            for(unsigned level=1;level<=5;++level)if(IsDlgButtonChecked(h,100+level)==BST_CHECKED)f.levels|=1u<<level;
+            auto sel=SendDlgItemMessageW(h,112,CB_GETCURSEL,0,0);f.time=static_cast<TimeRange>(sel<0?0:sel);
+            f.sources=split(field(h,110));f.event_ids=field(h,111);
+            std::vector<std::pair<unsigned,unsigned>> include;std::vector<unsigned> exclude;
+            if(!orosi::evt::parse_event_ids(f.event_ids,include,exclude)){
+                MessageBoxW(h,L"Event IDs are numbers up to 65535, separated by commas; use a-b for a range and -n to exclude one.",L"Filter Current Log",MB_ICONWARNING);return TRUE;}
+            auto kw=field(h,113);if(!kw.empty()){wchar_t* end=nullptr;f.keywords=wcstoull(kw.c_str(),&end,16);
+                if(*end){MessageBoxW(h,L"Keywords are a hexadecimal mask.",L"Filter Current Log",MB_ICONWARNING);return TRUE;}}
+            for(auto& t:split(field(h,114))){wchar_t* end=nullptr;auto v=wcstoul(t.c_str(),&end,10);
+                if(*end){MessageBoxW(h,L"Task categories are numbers separated by commas.",L"Filter Current Log",MB_ICONWARNING);return TRUE;}f.tasks.push_back(v);}
+            st->target->xpath=orosi::evt::to_xpath(f);remembered()[st->target->channel]=f;EndDialog(h,IDOK);return TRUE;}
+        case IDCANCEL:EndDialog(h,IDCANCEL);return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+Text when(const FILETIME& utc){
+    SYSTEMTIME u{},l{};if(!utc.dwHighDateTime||!FileTimeToSystemTime(&utc,&u)||!SystemTimeToTzSpecificLocalTime(nullptr,&u,&l))return L"-";
+    wchar_t date[64]{},time[64]{};GetDateFormatEx(LOCALE_NAME_USER_DEFAULT,DATE_SHORTDATE,&l,nullptr,date,64,nullptr);GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT,0,&l,nullptr,time,64);
+    return Text(date)+L" "+time;
+}
+
+struct PropsState{orosi::evt::LogProperties props;};
+
+INT_PTR CALLBACK propsProc(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    using orosi::evt::Retention;
+    if(m==WM_INITDIALOG){
+        SetWindowLongPtrW(h,DWLP_USER,lp);auto& p=reinterpret_cast<PropsState*>(lp)->props;
+        SetDlgItemTextW(h,120,p.channel.c_str());SetDlgItemTextW(h,121,p.path.c_str());
+        SetDlgItemTextW(h,122,(std::to_wstring(p.file_size/1024)+L" KB ("+std::to_wstring(p.file_size)+L" bytes)").c_str());
+        SetDlgItemTextW(h,123,std::to_wstring(p.record_count).c_str());SetDlgItemTextW(h,124,when(p.modified).c_str());
+        CheckDlgButton(h,125,p.enabled?BST_CHECKED:BST_UNCHECKED);if(p.classic)EnableWindow(GetDlgItem(h,125),FALSE);
+        SetDlgItemInt(h,126,static_cast<UINT>(p.max_size/1024),FALSE);
+        CheckRadioButton(h,127,129,127+static_cast<int>(p.retention));
+        return TRUE;}
+    if(m==WM_COMMAND){
+        if(LOWORD(wp)==IDOK){
+            auto& p=reinterpret_cast<PropsState*>(GetWindowLongPtrW(h,DWLP_USER))->props;
+            BOOL ok=FALSE;UINT kb=GetDlgItemInt(h,126,&ok,FALSE);
+            if(!ok||kb<64||kb%64||kb>4194240){
+                MessageBoxW(h,L"The maximum log size must be a multiple of 64 KB, from 64 to 4194240.",L"Log Properties",MB_ICONWARNING);return TRUE;}
+            p.max_size=static_cast<unsigned long long>(kb)*1024;p.enabled=p.classic||IsDlgButtonChecked(h,125)==BST_CHECKED;
+            p.retention=IsDlgButtonChecked(h,128)==BST_CHECKED?Retention::Archive:IsDlgButtonChecked(h,129)==BST_CHECKED?Retention::DoNotOverwrite:Retention::Overwrite;
+            if(!orosi::evt::set_properties(p)){
+                MessageBoxW(h,describe(Failure{L"Save log properties",GetLastError(),false}).c_str(),L"Log Properties",MB_ICONERROR);return TRUE;}
+            EndDialog(h,IDOK);return TRUE;}
+        if(LOWORD(wp)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
+    }
+    return FALSE;
+}
+
+Text savePath(HWND owner,const wchar_t* title){
+    wchar_t file[MAX_PATH]{};OPENFILENAMEW o{sizeof(o)};o.hwndOwner=owner;o.lpstrFilter=L"Event Log (*.evtx)\0*.evtx\0";
+    o.lpstrFile=file;o.nMaxFile=MAX_PATH;o.lpstrDefExt=L"evtx";o.lpstrTitle=title;o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
+    return GetSaveFileNameW(&o)?Text(file):Text{};
+}
+
+void localOnly(const Target& t,const wchar_t* what){
+    if(!t.machine.empty())throw Failure{what,ERROR_NOT_SUPPORTED,false};
+}
+
+}
+
+bool eventFilterDialog(HWND owner,Target& t){
+    FilterState st{&t};auto before=t.xpath;
+    if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(10),owner,filterProc,reinterpret_cast<LPARAM>(&st))!=IDOK)return false;
+    return t.xpath!=before;
+}
+
+void eventLogProperties(HWND owner,const Target& t){
+    localOnly(t,L"Local log properties only");
+    PropsState st;
+    if(!orosi::evt::get_properties(t.channel,st.props))throw Failure{L"Read log properties",GetLastError(),false};
+    DialogBoxParamW(nullptr,MAKEINTRESOURCEW(11),owner,propsProc,reinterpret_cast<LPARAM>(&st));
+}
+
+bool eventClearLog(HWND owner,const Target& t){
+    localOnly(t,L"Local log clear only");
+    Text ask=L"Do you want to save the events in \""+t.channel+L"\" before clearing them?\r\n\r\nYes: Save and Clear     No: Clear     Cancel: keep the log";
+    int r=MessageBoxW(owner,ask.c_str(),L"Clear Log",MB_YESNOCANCEL|MB_ICONQUESTION);
+    if(r==IDCANCEL)return false;
+    Text backup;
+    if(r==IDYES){backup=savePath(owner,L"Save the events before clearing");if(backup.empty())return false;}
+    if(!orosi::evt::clear_log(t.channel,backup.empty()?nullptr:&backup))throw Failure{L"Clear log",GetLastError(),false};
+    return true;
+}
+
+void eventSaveFiltered(HWND owner,const Target& t){
+    localOnly(t,L"Local event export only");
+    auto path=savePath(owner,L"Save filtered log file as");if(path.empty())return;
+    if(!orosi::evt::export_log(t.channel,t.xpath,path))throw Failure{L"Save filtered log file",GetLastError(),false};
+}
+
+}
