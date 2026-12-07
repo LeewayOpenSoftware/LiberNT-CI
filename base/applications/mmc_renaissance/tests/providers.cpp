@@ -39,6 +39,17 @@ int wmain(int argc,wchar_t** argv){
                 if(!wcscmp(c.key,L"comp.storage.drives")&&!has(rows,L"C:")){std::wcout<<L"FAIL no C: drive\n";++failures;}
                 if(!wcscmp(c.key,L"sw.tasks")&&!has(rows,L"mmc_renaissance_provider_tests.exe")){std::wcout<<L"FAIL own process not listed\n";++failures;}
                 if(!wcscmp(c.key,L"sw.env")&&!has(rows,L"Path")){std::wcout<<L"FAIL no Path variable\n";++failures;}
+                // Ports > Serial: the COM ports of the SERIALCOMM device map, by name
+                if(!wcscmp(c.key,L"comp.ports.serial")){HKEY key=nullptr;size_t mapped=0;
+                    if(!RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"HARDWARE\\DEVICEMAP\\SERIALCOMM",0,KEY_READ,&key)){
+                        for(DWORD i=0;;++i){wchar_t value[64],data[64];DWORD vl=64,dl=sizeof(data),type=0;
+                            if(RegEnumValueW(key,i,value,&vl,nullptr,&type,reinterpret_cast<BYTE*>(data),&dl))break;
+                            if(type!=REG_SZ)continue;++mapped;if(!has(rows,data)){std::wcout<<L"FAIL serial port "<<data<<L" not listed\n";++failures;}}
+                        RegCloseKey(key);}
+                    if(rows.size()!=mapped){std::wcout<<L"FAIL Serial page "<<rows.size()<<L" rows, SERIALCOMM "<<mapped<<L"\n";++failures;}}
+                // Problem Devices: only devices with a CM problem other than "not connected"
+                if(!wcscmp(c.key,L"comp.problem"))for(auto& r:rows){auto code=wcstoul(r.value.c_str(),nullptr,10);
+                    if(!code||code==45){std::wcout<<L"FAIL problem page lists "<<r.name<<L" with code "<<r.value<<L"\n";++failures;}}
             }
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));GetComputerNameW(name,&length);
             target.channel=L"summary";auto summary=inspect(Module::Information,target,[]{return false;});bool named=false;
