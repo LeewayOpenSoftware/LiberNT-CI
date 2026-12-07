@@ -116,7 +116,7 @@ bool set_properties(const LogProperties &props);   /* max size, retention, enabl
 
 /* Operations */
 bool clear_log(const std::wstring &channel, const std::wstring *backup_file);
-bool export_log(const std::wstring &channel, const std::wstring &xpath, const std::wstring &file);
+bool export_log(const std::wstring &channel, const std::wstring &xpath, const std::wstring &file, bool channel_is_file = false);
 
 /* Custom views: a QueryList kept in <dir>\<name>.xml in the viewer's own envelope */
 struct View

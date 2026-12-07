@@ -119,6 +119,7 @@ bool eventFilterDialog(HWND owner,Target& t){
 
 void eventLogProperties(HWND owner,const Target& t){
     localOnly(t,L"Local log properties only");
+    if(t.logFile)throw Failure{L"A saved log file has no log properties",ERROR_NOT_SUPPORTED,false};
     PropsState st;
     if(!orosi::evt::get_properties(t.channel,st.props))throw Failure{L"Read log properties",GetLastError(),false};
     DialogBoxParamW(nullptr,MAKEINTRESOURCEW(11),owner,propsProc,reinterpret_cast<LPARAM>(&st));
@@ -130,7 +131,7 @@ Text eventXml(const Target& t,const Row& row){
     if(row.identity.size()!=sizeof(ULONGLONG))return {};
     ULONGLONG id=0;memcpy(&id,row.identity.data(),sizeof(id));
     orosi::evt::Reader reader;
-    if(!reader.open(t.channel,L"*[System[EventRecordID="+std::to_wstring(id)+L"]]",true))throw Failure{L"Query selected event",GetLastError(),false};
+    if(!reader.open(t.channel,L"*[System[EventRecordID="+std::to_wstring(id)+L"]]",true,t.logFile))throw Failure{L"Query selected event",GetLastError(),false};
     std::vector<orosi::evt::Event> found;
     if(!reader.next(1,found))throw Failure{L"Retrieve selected event",GetLastError(),false};
     Text raw=orosi::evt::event_xml(found[0]),out;int depth=0;
@@ -157,6 +158,7 @@ Text eventXml(const Target& t,const Row& row){
 
 bool eventClearLog(HWND owner,const Target& t){
     localOnly(t,L"Local log clear only");
+    if(t.logFile)throw Failure{L"A saved log file cannot be cleared",ERROR_NOT_SUPPORTED,false};
     Text ask=L"Do you want to save the events in \""+t.channel+L"\" before clearing them?\r\n\r\nYes: Save and Clear     No: Clear     Cancel: keep the log";
     int r=MessageBoxW(owner,ask.c_str(),L"Clear Log",MB_YESNOCANCEL|MB_ICONQUESTION);
     if(r==IDCANCEL)return false;
@@ -169,7 +171,7 @@ bool eventClearLog(HWND owner,const Target& t){
 void eventSaveFiltered(HWND owner,const Target& t){
     localOnly(t,L"Local event export only");
     auto path=savePath(owner,L"Save filtered log file as");if(path.empty())return;
-    if(!orosi::evt::export_log(t.channel,t.xpath,path))throw Failure{L"Save filtered log file",GetLastError(),false};
+    if(!orosi::evt::export_log(t.channel,t.xpath,path,t.logFile))throw Failure{L"Save filtered log file",GetLastError(),false};
 }
 
 }

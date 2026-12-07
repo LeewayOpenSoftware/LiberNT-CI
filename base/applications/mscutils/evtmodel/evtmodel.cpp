@@ -483,10 +483,10 @@ bool clear_log(const std::wstring &channel, const std::wstring *backup_file)
     return EvtClearLog(nullptr, channel.c_str(), backup_file ? backup_file->c_str() : nullptr, 0) != FALSE;
 }
 
-bool export_log(const std::wstring &channel, const std::wstring &xpath, const std::wstring &file)
+bool export_log(const std::wstring &channel, const std::wstring &xpath, const std::wstring &file, bool channel_is_file)
 {
     return EvtExportLog(nullptr, channel.c_str(), xpath.c_str(), file.c_str(),
-                        EvtExportLogChannelPath | EvtExportLogOverwrite) != FALSE;
+                        (channel_is_file ? EvtExportLogFilePath : EvtExportLogChannelPath) | EvtExportLogOverwrite) != FALSE;
 }
 
 std::wstring view_query_list(const View &view)
