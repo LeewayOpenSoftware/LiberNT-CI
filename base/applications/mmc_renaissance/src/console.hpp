@@ -44,6 +44,7 @@ void editRegistryPolicy(HWND,const Target&,bool);
 Text settingLabel(Module,const Row&);
 Text readSetting(Module,const Target&,const Row&);
 void writeSetting(Module,const Target&,const Row&,const Text&,const Text&);
+void setUserRight(const Target&,const Text& right,const Text& account,bool grant); // secpol User Rights Assignment write
 Text taskDefinition(const Target&,const Text&);
 Text itemDetails(Module,const Target&,const Row&);
 Text eventDetails(const Target&,const Row&);

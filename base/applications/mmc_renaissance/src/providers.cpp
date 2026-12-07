@@ -285,6 +285,20 @@ Rows userRights(const Target& t){
     return out;
 }
 }
+// Grant or revoke one user right (privilege or logon right) for an account. The real write behind
+// the Local Security Policy User Rights Assignment editor: LsaAddAccountRights/LsaRemoveAccountRights.
+void setUserRight(const Target& t,const Text& right,const Text& account,bool grant){
+    BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sidLen=sizeof(sid);wchar_t dom[256];DWORD domLen=256;SID_NAME_USE use{};
+    if(!LookupAccountNameW(t.machine.empty()?nullptr:t.machine.c_str(),account.c_str(),sid,&sidLen,dom,&domLen,&use))
+        throw Failure{L"Resolve account for user right",GetLastError(),false};
+    LSA_OBJECT_ATTRIBUTES attr{};attr.Length=sizeof(attr);LSA_UNICODE_STRING host{};auto server=unc(t);host.Buffer=server.data();host.Length=USHORT(server.size()*sizeof(wchar_t));host.MaximumLength=host.Length;
+    LSA_HANDLE h=nullptr;NTSTATUS s=LsaOpenPolicy(t.machine.empty()?nullptr:&host,&attr,POLICY_CREATE_ACCOUNT|POLICY_LOOKUP_NAMES,&h);
+    if(s)throw Failure{L"Open LSA policy to edit user rights",LsaNtStatusToWinError(s),false};
+    Owner<LSA_HANDLE,LsaClose> policy(h);
+    LSA_UNICODE_STRING r{};r.Length=USHORT(right.size()*sizeof(wchar_t));r.MaximumLength=r.Length;r.Buffer=const_cast<PWSTR>(right.c_str());
+    NTSTATUS e=grant?LsaAddAccountRights(h,sid,&r,1):LsaRemoveAccountRights(h,sid,FALSE,&r,1);
+    if(e)throw Failure{grant?L"Grant user right":L"Remove user right",LsaNtStatusToWinError(e),false};
+}
 Rows inspect(Module m,const Target& t,const Cancel& stop){
     if(!validMachine(t.machine))throw Failure{L"Invalid computer name",ERROR_INVALID_NAME,false};
     checkpoint(stop);

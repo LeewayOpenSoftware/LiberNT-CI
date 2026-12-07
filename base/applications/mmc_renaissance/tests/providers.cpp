@@ -18,6 +18,21 @@ int wmain(int argc,wchar_t** argv){
             catch(const Failure& f){if(f.code!=ERROR_REVISION_MISMATCH)throw;}
             CoUninitialize();return 0;
         }
+        if(argc==4&&Text(argv[1])==L"secpol-right"){
+            // VM readback for the User Rights Assignment write: grant a benign right to an account,
+            // confirm LsaEnumerateAccountsWithUserRight now reports it, then (if we added it) revoke
+            // and confirm removal. Restricted to one harmless right so the test cannot escalate.
+            Text right=argv[2],account=argv[3];
+            if(right!=L"SeTimeZonePrivilege")return 40;
+            auto held=[&]{auto rows=inspect(Module::Security,{},[]{return false;});
+                for(auto& row:rows)if(row.type==L"User Rights Assignment"&&row.name==right)return row.value.find(account)!=Text::npos;return false;};
+            bool before=held();
+            setUserRight({},right,account,true);
+            if(!held())return 41;
+            if(!before){setUserRight({},right,account,false);if(held())return 42;}
+            std::wcout<<L"secpol user-right grant/revoke readback ok: "<<account<<L" / "<<right<<L"\n";
+            CoUninitialize();return 0;
+        }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
         if(argc==2&&Text(argv[1])==L"loopback"){
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));wincheck(GetComputerNameW(name,&length)!=0,L"Local computer name");Target target{name,false};
