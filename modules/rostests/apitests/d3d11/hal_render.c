@@ -7,6 +7,7 @@
 
 #define COBJMACROS
 #include <windows.h>
+#include <stdio.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <stdlib.h>
@@ -381,6 +382,58 @@ static void DrawPixelUav(ID3D11VertexShader *Vertex, BOOL ColorTarget, const cha
     ID3D11Texture2D_Release(texture);
 }
 
+typedef struct { DWORD cb; DWORD PageFaultCount; SIZE_T PeakWorkingSetSize; SIZE_T WorkingSetSize; SIZE_T rest[6]; } WS_COUNTERS;
+
+static SIZE_T WorkingSet(void)
+{
+    typedef BOOL (WINAPI *get_info_t)(HANDLE, WS_COUNTERS *, DWORD);
+    get_info_t get_info = (get_info_t)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo");
+    WS_COUNTERS c = {0};
+
+    c.cb = sizeof(c);
+    return get_info && get_info(GetCurrentProcess(), &c, sizeof(c)) ? c.WorkingSetSize : 0;
+}
+
+/* The memory cost of a second D3D11 device (WARP, on GL) drawing next to the hardware one, shaders compiled and run on both */
+static void Test_SecondDeviceMemory(void)
+{
+    ID3D11Device *hw_device = Device, *warp = NULL;
+    ID3D11DeviceContext *hw_context = Context, *warp_context = NULL;
+    ID3D11VertexShader *vertex;
+    SIZE_T after_hw = WorkingSet(), after_warp, after_both;
+    HRESULT hr;
+
+    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &warp, NULL, &warp_context);
+    if (FAILED(hr))
+    {
+        skip("no WARP device: 0x%08lx\n", hr);
+        return;
+    }
+    Device = warp;
+    Context = warp_context;
+    if ((vertex = CreateVertexShader()))
+    {
+        Test_ClearAndDraw(vertex);
+        Test_Texture(vertex);
+        ID3D11VertexShader_Release(vertex);
+    }
+    after_warp = WorkingSet();
+    Device = hw_device;
+    Context = hw_context;
+    if ((vertex = CreateVertexShader()))
+    {
+        Test_ClearAndDraw(vertex);
+        Test_Texture(vertex);
+        ID3D11VertexShader_Release(vertex);
+    }
+    after_both = WorkingSet();
+    printf("MEM2 hardware drew: %lu KiB; + WARP created and drew: %lu KiB (delta %ld KiB); both drew again: %lu KiB\n",
+            (unsigned long)(after_hw / 1024), (unsigned long)(after_warp / 1024),
+            (long)((long)after_warp - (long)after_hw) / 1024, (unsigned long)(after_both / 1024));
+    ID3D11DeviceContext_Release(warp_context);
+    ID3D11Device_Release(warp);
+}
+
 START_TEST(hal_render)
 {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
@@ -403,6 +456,7 @@ START_TEST(hal_render)
         DrawPixelUav(vertex, TRUE, "UAV with a color target");
         DrawPixelUav(vertex, FALSE, "UAV without a color target");
         ID3D11VertexShader_Release(vertex);
+        Test_SecondDeviceMemory();
     }
     ID3D11DeviceContext_Release(Context);
     ID3D11Device_Release(Device);
