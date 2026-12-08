@@ -19,6 +19,7 @@
 #include <memory>
 #include <algorithm>
 #include <set>
+#include <map>
 #include <chrono>
 #include <cstring>
 namespace orosi {
@@ -317,12 +318,27 @@ Text userRightHolders(const Target& t,const Text& right){
     Text out;for(auto& n:names){if(!out.empty())out+=L", ";out+=n;}return out;
 }
 void applyUserRightHolders(const Target& t,const Text& right,const Text& desired){
-    auto split=[](const Text& s){std::set<Text> r;for(size_t p=0;p<=s.size();){size_t c=s.find(L", ",p);Text it=s.substr(p,c==Text::npos?Text::npos:c-p);
+    // Diff the desired holders against the current holders BY SID -- resolving a display name back to an
+    // account is unreliable, so grant the added SIDs and revoke the removed ones using the SIDs directly.
+    auto split=[](const Text& s){std::vector<Text> r;for(size_t p=0;p<=s.size();){size_t c=s.find(L", ",p);Text it=s.substr(p,c==Text::npos?Text::npos:c-p);
         size_t b=it.find_first_not_of(L" ");if(b==Text::npos)it.clear();else it=it.substr(b,it.find_last_not_of(L" ")-b+1);
-        if(!it.empty())r.insert(it);if(c==Text::npos)break;p=c+2;}return r;};
-    std::set<Text> before=split(userRightHolders(t,right)),after=split(desired);
-    for(auto& a:after)if(!before.count(a))setUserRight(t,right,a,true);
-    for(auto& b:before)if(!after.count(b))setUserRight(t,right,b,false);
+        if(!it.empty())r.push_back(it);if(c==Text::npos)break;p=c+2;}return r;};
+    LSA_OBJECT_ATTRIBUTES attr{};attr.Length=sizeof(attr);LSA_UNICODE_STRING host{};auto server=unc(t);host.Buffer=server.data();host.Length=USHORT(server.size()*sizeof(wchar_t));host.MaximumLength=host.Length;
+    LSA_HANDLE h=nullptr;NTSTATUS s=LsaOpenPolicy(t.machine.empty()?nullptr:&host,&attr,POLICY_CREATE_ACCOUNT|POLICY_LOOKUP_NAMES|POLICY_VIEW_LOCAL_INFORMATION,&h);
+    if(s)throw Failure{L"Open LSA policy to edit user right",LsaNtStatusToWinError(s),false};
+    Owner<LSA_HANDLE,LsaClose> policy(h);
+    LSA_UNICODE_STRING r{};r.Length=USHORT(right.size()*sizeof(wchar_t));r.MaximumLength=r.Length;r.Buffer=const_cast<PWSTR>(right.c_str());
+    std::map<Text,std::vector<BYTE>> current;
+    PVOID list=nullptr;ULONG count=0;NTSTATUS e=LsaEnumerateAccountsWithUserRight(h,&r,&list,&count);
+    if(!e&&list){auto items=static_cast<LSA_ENUMERATION_INFORMATION*>(list);
+        for(ULONG i=0;i<count;++i){LPWSTR ss=nullptr;if(ConvertSidToStringSidW(items[i].Sid,&ss)){DWORD len=GetLengthSid(items[i].Sid);std::vector<BYTE> b(len);CopySid(len,b.data(),items[i].Sid);current[ss]=b;LocalFree(ss);}}}
+    if(list)LsaFreeMemory(list);
+    std::map<Text,std::vector<BYTE>> want;
+    for(auto& name:split(desired)){BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sl=sizeof(sid);wchar_t dom[256];DWORD dl=256;SID_NAME_USE use{};
+        if(!LookupAccountNameW(t.machine.empty()?nullptr:t.machine.c_str(),name.c_str(),sid,&sl,dom,&dl,&use))throw Failure{L"Resolve account for user right",GetLastError(),false};
+        LPWSTR ss=nullptr;if(ConvertSidToStringSidW(sid,&ss)){want[ss]=std::vector<BYTE>(sid,sid+sl);LocalFree(ss);}}
+    for(auto& kv:want)if(!current.count(kv.first)){NTSTATUS a=LsaAddAccountRights(h,kv.second.data(),&r,1);if(a)throw Failure{L"Grant user right",LsaNtStatusToWinError(a),false};}
+    for(auto& kv:current)if(!want.count(kv.first)){NTSTATUS a=LsaRemoveAccountRights(h,kv.second.data(),FALSE,&r,1);if(a)throw Failure{L"Remove user right",LsaNtStatusToWinError(a),false};}
 }
 Rows inspect(Module m,const Target& t,const Cancel& stop){
     if(!validMachine(t.machine))throw Failure{L"Invalid computer name",ERROR_INVALID_NAME,false};
