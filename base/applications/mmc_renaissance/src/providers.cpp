@@ -227,7 +227,14 @@ Rows tasks(const Target& t,const Cancel& stop){
         ComPtr<ITaskFolderCollection> folders;checked(folder->GetFolders(0,&folders),L"Enumerate task folders");checked(folders->get_Count(&n),L"Folder count");
         for(LONG i=1;i<=n&&pending.size()<limit;++i){ComPtr<ITaskFolder> child;checked(folders->get_Item(_variant_t(i),&child),L"Read folder");
             _bstr_t folderPath;if(child->get_Path(folderPath.GetAddress())==S_OK)out.push_back({static_cast<const wchar_t*>(folderPath),L"Task folder",{}});pending.push_back(child);}
-    }return out;
+    }
+    // The Running Tasks view comes from the service itself, not from the Running state of the inventory above.
+    ComPtr<IRunningTaskCollection> running;LONG runningCount=0;
+    if(svc->GetRunningTasks(TASK_ENUM_HIDDEN,&running)==S_OK&&running&&running->get_Count(&runningCount)==S_OK)
+        for(LONG i=1;i<=runningCount&&out.size()<limit;++i){checkpoint(stop);ComPtr<IRunningTask> item;if(running->get_Item(_variant_t(i),&item)!=S_OK)continue;
+            _bstr_t path,instance;DWORD pid=0;if(item->get_Path(path.GetAddress())!=S_OK)continue;item->get_InstanceGuid(instance.GetAddress());item->get_EnginePID(&pid);
+            out.push_back({static_cast<const wchar_t*>(path),L"Running task",L"Instance "+Text(instance.length()?static_cast<const wchar_t*>(instance):L"")+L", engine PID "+std::to_wstring(pid)});}
+    return out;
 }
 // Local Security Policy read tree. Each row's type is the navigation category (views.cpp)
 // and cells carries the Policy / Scope / Security Setting columns (columnsFor(Module::Security)).

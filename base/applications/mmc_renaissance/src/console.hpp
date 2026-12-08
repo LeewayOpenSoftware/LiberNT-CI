@@ -49,7 +49,7 @@ long countDocumentSnapins(const Text&);
 Text modulePath();
 Text systemPath(const Text& name);
 Text quote(const Text&);
-enum ObjectCommand { CreateGroup=223,AddMember,RemoveMember,CreateShare,EnableDevice,DisableDevice,RunTask,EndTask,MountFolder=232,UnmountFolder,NewTask=250,DeleteTask,NewTaskFolder,DeleteTaskFolder,DiskInitialize=270,DiskCreatePartition,DiskDeletePartition,DiskFormat,DiskLetter };
+enum ObjectCommand { CreateGroup=223,AddMember,RemoveMember,CreateShare,EnableDevice,DisableDevice,RunTask,EndTask,MountFolder=232,UnmountFolder,NewTask=250,DeleteTask,NewTaskFolder,DeleteTaskFolder,ExportTask=257,DiskInitialize=270,DiskCreatePartition,DiskDeletePartition,DiskFormat,DiskLetter };
 Text folderMountPath(const Text&);
 void manageObject(HWND,int,const Target&,const Row*);
 void controlTask(const Target&,const Text&,bool);
@@ -63,6 +63,8 @@ Text settingLabel(Module,const Row&);
 Text readSetting(Module,const Target&,const Row&);
 void writeSetting(Module,const Target&,const Row&,const Text&,const Text&);
 Text taskDefinition(const Target&,const Text&);
+Text readTaskFile(const Text& file); // UTF-16 or UTF-8 task XML, as written by Task Scheduler export
+void exportTaskFile(const Target&,const Text& taskPath,const Text& file); // UTF-16 LE with BOM
 Text itemDetails(Module,const Target&,const Row&);
 Text eventDetails(const Target&,const Row&);
 // views.cpp (Orosi): the Windows layout of each module, its columns and navigation tree.

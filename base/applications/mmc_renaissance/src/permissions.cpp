@@ -26,6 +26,18 @@ Microsoft::WRL::ComPtr<IRegisteredTask> scheduled(const Target& t,const Text& pa
 }
 }
 Text taskDefinition(const Target& t,const Text& path){auto task=scheduled(t,path);_bstr_t xml;checked(task->get_Xml(xml.GetAddress()),L"Read task definition");return xml.length()?Text(static_cast<const wchar_t*>(xml),xml.length()):Text{};}
+Text readTaskFile(const Text& file){
+    HANDLE hf=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);wincheck(hf!=INVALID_HANDLE_VALUE,L"Open task definition file");
+    std::vector<BYTE> bytes(1<<20);DWORD got=0;BOOL read=ReadFile(hf,bytes.data(),DWORD(bytes.size()),&got,nullptr);CloseHandle(hf);wincheck(read!=FALSE&&got>0,L"Read task definition file");
+    if(got>=2&&bytes[0]==0xFF&&bytes[1]==0xFE)return Text(reinterpret_cast<wchar_t*>(bytes.data()+2),(got-2)/2);
+    size_t skip=got>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF?3:0;int n=MultiByteToWideChar(CP_UTF8,0,reinterpret_cast<char*>(bytes.data())+skip,int(got-skip),nullptr,0);
+    wincheck(n>0,L"Decode task definition file");Text xml(size_t(n),L'\0');MultiByteToWideChar(CP_UTF8,0,reinterpret_cast<char*>(bytes.data())+skip,int(got-skip),xml.data(),n);return xml;
+}
+void exportTaskFile(const Target& target,const Text& taskPath,const Text& file){
+    Text xml=taskDefinition(target,taskPath);if(xml.empty())throw Failure{L"The task has no definition to export",ERROR_NOT_FOUND,false};
+    HANDLE hf=CreateFileW(file.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);wincheck(hf!=INVALID_HANDLE_VALUE,L"Create task export file");
+    const WORD bom=0xFEFF;DWORD n=0;bool ok=WriteFile(hf,&bom,2,&n,nullptr)&&WriteFile(hf,xml.data(),DWORD(xml.size()*2),&n,nullptr);CloseHandle(hf);wincheck(ok,L"Write task export file");
+}
 void controlTask(const Target& target,const Text& path,bool run){
     auto task=scheduled(target,path);
     if(run){Microsoft::WRL::ComPtr<IRunningTask> instance;_variant_t args;checked(task->Run(args,&instance),L"Run scheduled task");}

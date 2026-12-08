@@ -198,6 +198,49 @@ int wmain(int argc,wchar_t** argv){
                 if(!threw||!unchanged){std::wcout<<L"FAIL partial counter change\n";++failures;}}
             std::wcout<<(failures?L"PERFMON FAIL ":L"PERFMON PASS ")<<failures<<L"\n";CoUninitialize();return failures?31:0;
         }
+        // task-io: Task Scheduler export/import XML files and the Running Tasks view, each read back through an independent ITaskService
+        if(argc==3&&Text(argv[1])==L"task-io"){
+            using Microsoft::WRL::ComPtr;
+            Text token=argv[2];
+            if(token.size()!=32||token.find_first_not_of(L"0123456789abcdef")!=Text::npos)return 80;
+            Text folder=L"\OrosiIO"+token.substr(0,10),path=folder+L"\task";
+            wchar_t tmp[MAX_PATH]{};GetTempPathW(MAX_PATH,tmp);Text file=Text(tmp)+L"OrosiIO"+token.substr(0,10)+L".xml";
+            auto xml=[&](const Text& args){return Text(L"<?xml version=\"1.0\" encoding=\"UTF-16\"?><Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><Triggers/>"
+                L"<Principals><Principal id=\"Author\"><UserId>S-1-5-18</UserId><LogonType>ServiceAccount</LogonType></Principal></Principals>"
+                L"<Settings><Enabled>true</Enabled></Settings><Actions Context=\"Author\"><Exec><Command>%SystemRoot%\System32\cmd.exe</Command><Arguments>")+args+
+                L"</Arguments></Exec></Actions></Task>";};
+            auto service=[&](ComPtr<ITaskService>& s){_variant_t none;return SUCCEEDED(CoCreateInstance(CLSID_TaskScheduler,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&s)))&&SUCCEEDED(s->Connect(none,none,none,none));};
+            auto rawTask=[&](const Text& taskPath){ComPtr<ITaskService> s;ComPtr<ITaskFolder> f;ComPtr<IRegisteredTask> t;if(!service(s))return false;
+                auto slash=taskPath.rfind(L'\');if(FAILED(s->GetFolder(_bstr_t(taskPath.substr(0,slash).c_str()),&f)))return false;return SUCCEEDED(f->GetTask(_bstr_t(taskPath.substr(slash+1).c_str()),&t));};
+            auto rawFolder=[&](const Text& folderPath){ComPtr<ITaskService> s;ComPtr<ITaskFolder> f;return service(s)&&SUCCEEDED(s->GetFolder(_bstr_t(folderPath.c_str()),&f));};
+            auto rawRunning=[&](const Text& taskPath){ComPtr<ITaskService> s;ComPtr<IRunningTaskCollection> c;LONG n=0;if(!service(s)||FAILED(s->GetRunningTasks(TASK_ENUM_HIDDEN,&c))||FAILED(c->get_Count(&n)))return false;
+                for(LONG i=1;i<=n;++i){ComPtr<IRunningTask> item;_bstr_t p;if(SUCCEEDED(c->get_Item(_variant_t(i),&item))&&SUCCEEDED(item->get_Path(p.GetAddress()))&&_wcsicmp(static_cast<const wchar_t*>(p),taskPath.c_str())==0)return true;}return false;};
+            auto viewRunning=[&]{for(auto& r:inspect(Module::Tasks,{},[]{return false;}))if(r.type==L"Running task"&&_wcsicmp(r.name.c_str(),path.c_str())==0)return true;return false;};
+            auto wait=[&](auto&& condition){for(int i=0;i<50;++i){if(condition())return true;Sleep(200);}return false;};
+            auto finish=[&](int code){try{controlTask({},path,false);}catch(const Failure&){}try{deleteTask({},path);}catch(const Failure&){}try{deleteTaskFolder({},folder);}catch(const Failure&){}DeleteFileW(file.c_str());CoUninitialize();return code;};
+            if(rawFolder(folder))return 81;
+            createTaskFolder({},folder);
+            registerTask({},path,xml(L"/c ping 127.0.0.1 -n 20 >nul"),false);
+            if(!rawTask(path))return finish(82);
+            exportTaskFile({},path,file);
+            {HANDLE hf=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);BYTE head[2]{};DWORD got=0;if(hf==INVALID_HANDLE_VALUE)return finish(83);ReadFile(hf,head,2,&got,nullptr);CloseHandle(hf);if(got!=2||head[0]!=0xFF||head[1]!=0xFE)return finish(84);}
+            Text exported=readTaskFile(file);
+            if(exported!=taskDefinition({},path)||exported.find(L"ping 127.0.0.1")==Text::npos)return finish(85);
+            deleteTask({},path);
+            if(rawTask(path))return finish(86);
+            registerTask({},path,readTaskFile(file),false);
+            if(!rawTask(path)||taskDefinition({},path).find(L"ping 127.0.0.1 -n 20")==Text::npos)return finish(87);
+            controlTask({},path,true);
+            if(!wait([&]{return rawRunning(path);}))return finish(88);
+            if(!wait(viewRunning))return finish(89);
+            controlTask({},path,false);
+            if(!wait([&]{return !rawRunning(path);}))return finish(90);
+            if(viewRunning())return finish(91);
+            deleteTask({},path);deleteTaskFolder({},folder);DeleteFileW(file.c_str());
+            if(rawTask(path)||rawFolder(folder))return finish(92);
+            std::wcout<<L"Task export to an XML file, import from it and the Running Tasks view read back.\n";
+            CoUninitialize();return 0;
+        }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
         if(argc==2&&Text(argv[1])==L"loopback"){
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));wincheck(GetComputerNameW(name,&length)!=0,L"Local computer name");Target target{name,false};

@@ -73,6 +73,7 @@ BEGIN
   MENUITEM "Delete selected task...",251
   MENUITEM "Create task folder...",252
   MENUITEM "Delete selected task folder...",253
+  MENUITEM "Export selected task to XML file...",257
   MENUITEM "Add counters...\tCtrl+N",235
   MENUITEM "Remove selected counter\tDel",236
  END

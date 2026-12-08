@@ -49,11 +49,7 @@ void manageObject(HWND h,int id,const Target& target,const Row* chosen){
             if(confirm(h,target,L"Create task folder "+fields.first+L"?"))createTaskFolder(target,fields.first);return;}
         wchar_t file[MAX_PATH]{};OPENFILENAMEW of{sizeof(of)};of.hwndOwner=h;of.lpstrFilter=L"Task definitions (*.xml)\0*.xml\0All files\0*.*\0";of.lpstrFile=file;of.nMaxFile=MAX_PATH;of.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;
         if(!GetOpenFileNameW(&of))return;
-        HANDLE hf=CreateFileW(file,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);wincheck(hf!=INVALID_HANDLE_VALUE,L"Open task definition file");
-        std::vector<BYTE> bytes(1<<20);DWORD got=0;BOOL read=ReadFile(hf,bytes.data(),DWORD(bytes.size()),&got,nullptr);CloseHandle(hf);wincheck(read!=FALSE&&got>0,L"Read task definition file");
-        Text xml;if(got>=2&&bytes[0]==0xFF&&bytes[1]==0xFE)xml.assign(reinterpret_cast<wchar_t*>(bytes.data()+2),(got-2)/2);
-        else{size_t skip=got>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF?3:0;int n=MultiByteToWideChar(CP_UTF8,0,reinterpret_cast<char*>(bytes.data())+skip,int(got-skip),nullptr,0);
-            wincheck(n>0,L"Decode task definition file");xml.resize(size_t(n));MultiByteToWideChar(CP_UTF8,0,reinterpret_cast<char*>(bytes.data())+skip,int(got-skip),xml.data(),n);}
+        Text xml=readTaskFile(file);
         Text stem=file;stem=stem.substr(stem.rfind(L'\\')+1);if(auto dot=stem.rfind(L'.');dot!=Text::npos)stem.resize(dot);
         Fields fields{L"Create task",L"Task path in the scheduler library",L"Replace an existing task with the same path (type YES to allow)",L"\\"+stem,{}};
         if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
@@ -61,6 +57,12 @@ void manageObject(HWND h,int id,const Target& target,const Row* chosen){
         if(confirm(h,target,L"Create scheduled task "+fields.first+L"?"))registerTask(target,fields.first,xml,_wcsicmp(fields.second.c_str(),L"YES")==0);return;
     }
     if(!chosen)throw Failure{L"Select an object",ERROR_INVALID_PARAMETER,false};Row row=*chosen;
+    if(id==ExportTask){
+        if(row.type!=L"Scheduled task")throw Failure{L"Select a scheduled task",ERROR_INVALID_PARAMETER,false};
+        Text stem=row.name.substr(row.name.rfind(L'\')+1)+L".xml";wchar_t file[MAX_PATH]{};wcsncpy_s(file,stem.c_str(),_TRUNCATE);
+        OPENFILENAMEW of{sizeof(of)};of.hwndOwner=h;of.lpstrFilter=L"Task definitions (*.xml)\0*.xml\0";of.lpstrDefExt=L"xml";of.lpstrFile=file;of.nMaxFile=MAX_PATH;of.Flags=OFN_OVERWRITEPROMPT|OFN_NOCHANGEDIR;
+        if(GetSaveFileNameW(&of))exportTaskFile(target,row.name,file);return;
+    }
     if(id>=DiskInitialize&&id<=DiskLetter){
         if(!target.machine.empty())throw Failure{L"Disk operations run on the local computer",ERROR_NOT_SUPPORTED,false};
         const Text prefix=L"\\\\.\\PHYSICALDRIVE";auto diskNumber=[&](const Text& name)->DWORD{if(_wcsnicmp(name.c_str(),prefix.c_str(),prefix.size())!=0)throw Failure{L"Select a disk",ERROR_INVALID_PARAMETER,false};return DWORD(_wtoi(name.c_str()+prefix.size()));};
