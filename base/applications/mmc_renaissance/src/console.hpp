@@ -29,6 +29,7 @@ Rows inspect(Module,const Target&,const std::function<bool()>& cancelled);
 // perf_session.cpp: Performance Monitor's live PDH counters, their sample rows and the Add Counters dialog
 struct PerfCounter {Text object,instance,counter;};
 Rows perfSample();
+void perfClear(); // drop every counter's history (Clear display); the counters stay
 std::vector<PerfCounter> perfCounters();
 void perfAssign(const std::vector<PerfCounter>&);
 std::vector<Text> perfObjects();

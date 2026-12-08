@@ -63,7 +63,7 @@ public:
     bool performance()const{return active->id==Module::Performance;}
 private:
     const Snapin* active;Target target;WorkspaceView initial;std::shared_ptr<Worker> worker=std::make_shared<Worker>();
-    HWND tree{},list{},search{},status{},label{},chart{},preview{};std::vector<NavNode> nav;size_t columns=0;Text category;CpuChart cpu;HFONT font{};HBRUSH brush{};int appearance=0;bool dark=false;UINT dpi=96;
+    HWND tree{},list{},search{},status{},label{},chart{},preview{};std::vector<NavNode> nav;size_t columns=0;Text category;CpuChart cpu;UINT interval=2000;HFONT font{};HBRUSH brush{};int appearance=0;bool dark=false;UINT dpi=96;
     Rows rows;std::vector<size_t> shown;Text failure;bool loading=false,live=false;
     Microsoft::WRL::ComPtr<IAccPropServices> acc;
     HWND child(int id,const wchar_t* cls,const wchar_t* title,DWORD style){
@@ -134,7 +134,7 @@ private:
     void apply(const WorkspaceView& view){pendingView=view;
         if(view.width&&view.height){SetWindowPos(h,nullptr,0,0,std::clamp(MulDiv(view.width,dpi,96),200,GetSystemMetrics(SM_CXVIRTUALSCREEN)),std::clamp(MulDiv(view.height,dpi,96),160,GetSystemMetrics(SM_CYVIRTUALSCREEN)),SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
             if(IsWindowVisible(h))ShowWindow(h,view.maximized?SW_MAXIMIZE:SW_RESTORE);}
-        layout();appearance=view.appearance;theme();SetWindowTextW(search,view.filter.c_str());live=view.live&&(active->id==Module::Events||active->id==Module::Performance);if(live)SetTimer(h,1,2000,nullptr);else KillTimer(h,1);}
+        layout();appearance=view.appearance;theme();SetWindowTextW(search,view.filter.c_str());live=view.live&&(active->id==Module::Events||active->id==Module::Performance);if(live)SetTimer(h,1,interval,nullptr);else KillTimer(h,1);}
     void layout(){
         if(!list)return;RECT r{};GetClientRect(h,&r);int w=r.right,ht=r.bottom;auto px=[&](int n){return MulDiv(n,dpi,96);};
         int margin=px(8),nav=std::min(px(235),w/3),top=px(42),bottom=px(32),body=std::max(1,ht-top-bottom);
@@ -177,13 +177,20 @@ private:
         if(id>=ThemeSystem&&id<=ThemeDark){appearance=id-ThemeSystem;theme();return;}
         if(id==MachineCerts){target.machineCertificates=!target.machineCertificates;CheckMenuItem(GetMenu(h),id,MF_BYCOMMAND|(target.machineCertificates?MF_CHECKED:MF_UNCHECKED));refresh();return;}
         if(id==SelectChannel&&active->id==Module::Events){if(chooseChannel(h,target))refresh();return;}
-        if(id==LiveEvents&&active->id==Module::Events){live=!live;if(live)SetTimer(h,1,2000,nullptr);else KillTimer(h,1);return;}
+        if(id==LiveEvents&&active->id==Module::Events){live=!live;if(live)SetTimer(h,1,interval,nullptr);else KillTimer(h,1);return;}
         if((id==ImportCert||id==ExportCert)&&active->id==Module::Certificates){if(auto r=selected()){auto copy=*r;certificateFile(h,target,copy,id==ImportCert);refresh();}return;}
         if(id==231&&active->id==Module::Policy){if(auto r=selected())editRegistryPolicy(h,target,r->type==L"Computer configuration");refresh();return;}
         if((id==MountFolder||id==UnmountFolder)&&active->id==Module::Disks){manageObject(h,id,target,selected());refresh();return;}
         if(id>=CreateGroup&&id<=EndTask){
             Module applies=id<=RemoveMember?Module::Users:id==CreateShare?Module::Shares:id<=DisableDevice?Module::Devices:Module::Tasks;
             if(active->id==applies){manageObject(h,id,target,selected());refresh();}return;}
+        // Performance Monitor: sample interval (244-247), Clear display (248), Line / Histogram / Report views (249-251)
+        if(id>=244&&id<=251&&active->id==Module::Performance){
+            static const UINT intervals[]={1000,2000,5000,10000};
+            if(id<=247){interval=intervals[id-244];if(live){KillTimer(h,1);SetTimer(h,1,interval,nullptr);}}
+            else if(id==248){if(target.machine.empty())perfClear();cpu.reset();refresh();}
+            else{cpu.setView(id-249);layout();}
+            InvalidateRect(chart,nullptr,FALSE);return;}
         // Performance Monitor: Add Counters dialog, and removing the selected counter (its row identity is the counter path)
         if((id==235||id==236)&&active->id==Module::Performance&&target.machine.empty()){
             try{bool changed=false;
@@ -196,7 +203,7 @@ private:
             }catch(const Failure& f){MessageBoxW(h,describe(f).c_str(),L"Performance Monitor",MB_ICONERROR);}
             return;}
         if(id==Editor){
-            if(active->id==Module::Performance){live=!live;if(live)SetTimer(h,1,2000,nullptr);else KillTimer(h,1);refresh();return;}
+            if(active->id==Module::Performance){live=!live;if(live)SetTimer(h,1,interval,nullptr);else KillTimer(h,1);refresh();return;}
             if(active->id==Module::Tasks){if(auto r=selected())command(r->value==L"Disabled"?EnableTask:DisableTask);return;}
             nativeAction(h,active->id,target,selected(),rows);refresh();return;}
         if(id==Open||id==InspectDocument){wchar_t path[32768]{};OPENFILENAMEW of{sizeof(of)};of.hwndOwner=h;of.lpstrFilter=L"Management consoles (*.msc)\0*.msc\0";of.lpstrFile=path;of.nMaxFile=32768;of.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;
@@ -254,6 +261,9 @@ private:
                 ModifyMenuW(menu,Editor,MF_BYCOMMAND|MF_STRING|(allowed&&!loading&&failure.empty()?MF_ENABLED:MF_GRAYED),Editor,action);}
             for(int id:{int(Start),int(Stop),int(PauseService),int(ResumeService),int(RestartService)})EnableMenuItem(menu,id,MF_BYCOMMAND|(active->id==Module::Services&&selected()?MF_ENABLED:MF_GRAYED));
             EnableMenuItem(menu,UninstallDev,MF_BYCOMMAND|(active->id==Module::Devices&&selected()&&target.machine.empty()?MF_ENABLED:MF_GRAYED));
+            for(int i=244;i<=251;++i)EnableMenuItem(menu,i,MF_BYCOMMAND|(active->id==Module::Performance?MF_ENABLED:MF_GRAYED));
+            {static const UINT intervals[]={1000,2000,5000,10000};for(int i=0;i<4;++i)CheckMenuItem(menu,244+i,MF_BYCOMMAND|(interval==intervals[i]?MF_CHECKED:MF_UNCHECKED));
+             for(int i=0;i<3;++i)CheckMenuItem(menu,249+i,MF_BYCOMMAND|(cpu.view()==i?MF_CHECKED:MF_UNCHECKED));}
             EnableMenuItem(menu,235,MF_BYCOMMAND|(active->id==Module::Performance&&target.machine.empty()?MF_ENABLED:MF_GRAYED));
             EnableMenuItem(menu,236,MF_BYCOMMAND|(active->id==Module::Performance&&target.machine.empty()&&selected()?MF_ENABLED:MF_GRAYED));
             for(int id:{Copy,Properties})EnableMenuItem(menu,id,MF_BYCOMMAND|(selected()?MF_ENABLED:MF_GRAYED));
@@ -274,7 +284,7 @@ private:
         case WM_COMMAND:if(LOWORD(w)==Search&&HIWORD(w)==EN_CHANGE)filter();else command(LOWORD(w));return 0;
         case WM_NOTIFY:{auto n=reinterpret_cast<NMHDR*>(l);if(n->idFrom==Tree&&n->code==TVN_SELCHANGEDW){auto t=reinterpret_cast<NMTREEVIEWW*>(l);size_t i=size_t(t->itemNew.lParam);if(!i||i>nav.size())return 0;auto& node=nav[i-1];
                 KillTimer(h,1);live=false;bool changed=active!=node.snapin;active=node.snapin;category=node.category;if(!node.channel.empty()){target.channel=node.channel;target.logFile=node.file;}
-                if(active->id==Module::Performance){live=true;SetTimer(h,1,2000,nullptr);}if(changed)setColumns();cpu.reset();layout();refresh();}
+                if(active->id==Module::Performance){live=true;SetTimer(h,1,interval,nullptr);}if(changed)setColumns();cpu.reset();layout();refresh();}
             if(n->idFrom==List&&n->code==LVN_ITEMCHANGED){auto c=reinterpret_cast<NMLISTVIEW*>(l);if((c->uChanged&LVIF_STATE)&&(c->uNewState&LVIS_SELECTED)&&!(c->uOldState&LVIS_SELECTED))showPreview();}
             if(n->idFrom==List&&n->code==LVN_GETDISPINFOW){auto& item=reinterpret_cast<NMLVDISPINFOW*>(l)->item;
                 if((item.mask&LVIF_TEXT)&&item.iItem>=0&&size_t(item.iItem)<shown.size()){auto& r=rows[shown[item.iItem]];static const Text none;size_t k=size_t(item.iSubItem);

@@ -4,6 +4,7 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <mutex>
+#include <map>
 #include <algorithm>
 #include <cwchar>
 namespace orosi {
@@ -15,9 +16,10 @@ std::vector<Text> multiString(const std::vector<wchar_t>& buffer){
 }
 // One PDH query for the process, kept between refreshes so rate counters have a previous sample.
 // Rows: name = counter, type = instance, value = last; cells add average, minimum and maximum over the
-// last 100 samples (the Windows counter list columns) and the object.
+// last 100 samples (the Windows counter list columns) and the object. A wildcard instance ("*") gives
+// one row per instance present at each sample, each with its own history.
 class PerfSession {
-    struct Counter {PerfCounter path;PDH_HCOUNTER handle{};std::vector<double> history;};
+    struct Counter {PerfCounter path;PDH_HCOUNTER handle{};std::map<Text,std::vector<double>> history;};
     std::mutex lock;PDH_HQUERY query{};std::vector<Counter> counters;
     static Text number(double v){wchar_t s[48]{};swprintf_s(s,L"%.3f",v);return s;}
     void open(){
@@ -50,24 +52,34 @@ public:
         bool added=!fresh.empty();for(auto& f:fresh)counters.push_back(std::move(f));
         if(added)PdhCollectQueryData(query);
     }
+    void clear(){std::lock_guard<std::mutex> hold(lock);for(auto& c:counters)c.history.clear();}
     Rows sample(){
         std::lock_guard<std::mutex> hold(lock);open();
         if(counters.empty())return {};
         if(auto s=PdhCollectQueryData(query))throw Failure{L"Collect performance counters",DWORD(s),false};
         Rows out;
-        for(auto& c:counters){
-            PDH_FMT_COUNTERVALUE v{};DWORD type=0;Text last;
-            if(PdhGetFormattedCounterValue(c.handle,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&type,&v)==ERROR_SUCCESS){
-                c.history.push_back(v.doubleValue);if(c.history.size()>100)c.history.erase(c.history.begin());last=number(v.doubleValue);}
-            Text average,low,high;
-            if(!c.history.empty()){double sum=0;for(double x:c.history)sum+=x;
-                average=number(sum/double(c.history.size()));
-                low=number(*std::min_element(c.history.begin(),c.history.end()));high=number(*std::max_element(c.history.begin(),c.history.end()));}
-            Row row{c.path.counter,c.path.instance.empty()?Text(L"---"):c.path.instance,last};
+        // one row: the sample (if any) goes into the instance's history, statistics over that history
+        auto emit=[&](Counter& c,const Text& instance,const PDH_FMT_COUNTERVALUE* v){
+            auto& h=c.history[instance];Text last,average,low,high;
+            if(v){h.push_back(v->doubleValue);if(h.size()>100)h.erase(h.begin());last=number(v->doubleValue);}
+            if(!h.empty()){double sum=0;for(double x:h)sum+=x;average=number(sum/double(h.size()));
+                low=number(*std::min_element(h.begin(),h.end()));high=number(*std::max_element(h.begin(),h.end()));}
+            Row row{c.path.counter,instance.empty()?Text(L"---"):instance,last};
             row.cells={c.path.counter,row.type,last,average,low,high,c.path.object};
-            auto path=counterPath(c.path);auto bytes=reinterpret_cast<const BYTE*>(path.c_str());   // identity: the counter path
+            auto path=counterPath(c.path);auto bytes=reinterpret_cast<const BYTE*>(path.c_str());   // identity: the counter path as added
             row.identity.assign(bytes,bytes+path.size()*sizeof(wchar_t));
-            out.push_back(std::move(row));
+            out.push_back(std::move(row));};
+        for(auto& c:counters){
+            if(c.path.instance==L"*"){
+                DWORD bytes=0,count=0;
+                if(PdhGetFormattedCounterArrayW(c.handle,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&bytes,&count,nullptr)!=PDH_MORE_DATA||!bytes)continue;
+                std::vector<BYTE> buffer(bytes);auto items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+                if(PdhGetFormattedCounterArrayW(c.handle,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&bytes,&count,items)!=ERROR_SUCCESS)continue;
+                for(DWORD i=0;i<count;++i)emit(c,items[i].szName?items[i].szName:L"",items[i].FmtValue.CStatus<=PDH_CSTATUS_NEW_DATA?&items[i].FmtValue:nullptr);
+                continue;}
+            PDH_FMT_COUNTERVALUE v{};DWORD type=0;
+            bool ok=PdhGetFormattedCounterValue(c.handle,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&type,&v)==ERROR_SUCCESS;
+            emit(c,c.path.instance,ok?&v:nullptr);
         }
         return out;
     }
@@ -80,7 +92,8 @@ std::vector<int> selection(HWND h,int id){
     if(n>0)SendDlgItemMessageW(h,id,LB_GETSELITEMS,n,reinterpret_cast<LPARAM>(s.data()));return s;
 }
 void fill(HWND h,int id,const std::vector<Text>& items){
-    SendDlgItemMessageW(h,id,LB_RESETCONTENT,0,0);for(auto& s:items)SendDlgItemMessageW(h,id,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(s.c_str()));
+    SendDlgItemMessageW(h,id,LB_RESETCONTENT,0,0);
+    for(auto& s:items)SendDlgItemMessageW(h,id,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(s==L"*"?L"<All instances>":s.c_str()));
 }
 void showAdded(HWND h,const Picker& p){std::vector<Text> paths;for(auto& c:p.added)paths.push_back(counterPath(c));fill(h,Added,paths);}
 INT_PTR CALLBACK pickerProc(HWND h,UINT m,WPARAM w,LPARAM l){
@@ -91,9 +104,11 @@ INT_PTR CALLBACK pickerProc(HWND h,UINT m,WPARAM w,LPARAM l){
     case Objects:
         if(HIWORD(w)==LBN_SELCHANGE){int i=int(SendDlgItemMessageW(h,Objects,LB_GETCURSEL,0,0));
             if(i>=0&&size_t(i)<p->objects.size()){try{perfObjectItems(p->objects[i],p->counters,p->instances);}catch(const Failure&){p->counters.clear();p->instances.clear();}
+                if(!p->instances.empty())p->instances.insert(p->instances.begin(),L"*");   // <All instances>: the wildcard
                 fill(h,Counters,p->counters);fill(h,Instances,p->instances);
                 if(!p->counters.empty())SendDlgItemMessageW(h,Counters,LB_SETSEL,TRUE,0);
-                if(!p->instances.empty())SendDlgItemMessageW(h,Instances,LB_SETSEL,TRUE,0);}}
+                if(!p->instances.empty()){auto t=std::find(p->instances.begin(),p->instances.end(),Text(L"_Total"));   // _Total, else the first instance
+                    SendDlgItemMessageW(h,Instances,LB_SETSEL,TRUE,t!=p->instances.end()?LPARAM(t-p->instances.begin()):LPARAM(p->instances.size()>1?1:0));}}}
         return TRUE;
     case AddButton:{
         int o=int(SendDlgItemMessageW(h,Objects,LB_GETCURSEL,0,0));if(o<0||size_t(o)>=p->objects.size())return TRUE;
@@ -111,6 +126,7 @@ INT_PTR CALLBACK pickerProc(HWND h,UINT m,WPARAM w,LPARAM l){
 }
 }
 Rows perfSample(){return PerfSession::get().sample();}
+void perfClear(){PerfSession::get().clear();}
 std::vector<PerfCounter> perfCounters(){return PerfSession::get().list();}
 void perfAssign(const std::vector<PerfCounter>& counters){PerfSession::get().assign(counters);}
 std::vector<Text> perfObjects(){

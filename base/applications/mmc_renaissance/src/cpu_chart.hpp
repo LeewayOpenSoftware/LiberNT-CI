@@ -8,10 +8,13 @@ namespace orosi {
 // other counters are scaled to the largest value in their window, as the Windows chart's autoscale does.
 class CpuChart {
     struct Series {Text key;std::vector<double> samples;};
-    std::vector<Series> series;
+    std::vector<Series> series;int mode=0;   // 0 line, 1 histogram, 2 report (the Windows Performance Monitor views)
     static bool percent(const Text& key){return !key.empty()&&key[0]==L'%';}
+    double scale(const Series& s)const{if(percent(s.key))return 100.0;double top=*std::max_element(s.samples.begin(),s.samples.end())*1.1;return top>0?top:1;}
 public:
     void reset(){series.clear();}
+    void setView(int view){mode=view>=0&&view<=2?view:0;}
+    int view()const{return mode;}
     void record(const Rows& rows){
         for(auto& row:rows){
             wchar_t* end=nullptr;double value=wcstod(row.value.c_str(),&end);
@@ -29,6 +32,12 @@ public:
         auto text=dark?RGB(245,245,245):GetSysColor(COLOR_WINDOWTEXT);SetTextColor(dc,text);
         int line=MulDiv(18,dpi,96);
         if(series.empty()){DrawTextW(dc,L"Performance Monitor \x00B7 awaiting samples",-1,&r,DT_LEFT|DT_TOP|DT_SINGLELINE);RestoreDC(dc,saved);return;}
+        if(mode==2){   // report: one line per counter (instance) with its last value
+            RECT t=r;for(auto& s:series){wchar_t last[48]{};swprintf_s(last,L"%.3f",s.samples.back());
+                RECT a{t.left,t.top,t.right-MulDiv(120,dpi,96),t.top+line},b{t.right-MulDiv(120,dpi,96),t.top,t.right,t.top+line};
+                DrawTextW(dc,s.key.c_str(),-1,&a,DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS);DrawTextW(dc,last,-1,&b,DT_RIGHT|DT_SINGLELINE);
+                t.top+=line;if(t.top+line>t.bottom)break;}
+            RestoreDC(dc,saved);return;}
         // legend: colour, counter (instance), last value
         RECT legend=r;int x=legend.left;
         for(size_t i=0;i<series.size();++i){
@@ -44,6 +53,12 @@ public:
         if(r.bottom>r.top){
             SelectObject(dc,GetStockObject(DC_PEN));SetDCPenColor(dc,GetSysColor(COLOR_GRAYTEXT));
             for(int pct:{0,25,50,75,100}){int y=r.bottom-MulDiv(r.bottom-r.top,pct,100);MoveToEx(dc,r.left,y,nullptr);LineTo(dc,r.right,y);}
+            if(mode==1){   // histogram: one bar per counter, height = last value on its scale
+                int n=int(series.size()),gap=MulDiv(6,dpi,96),width=std::max<int>(1,int(r.right-r.left-gap*(n+1))/std::max(1,n));
+                for(int i=0;i<n;++i){auto& s=series[size_t(i)];double v=std::clamp(s.samples.back()/scale(s),0.0,1.0);
+                    RECT bar{r.left+gap+i*(width+gap),r.bottom-int(v*(r.bottom-r.top)),r.left+gap+i*(width+gap)+width,r.bottom};
+                    HBRUSH b=CreateSolidBrush(palette[size_t(i)%6]);FillRect(dc,&bar,b);DeleteObject(b);}
+                RestoreDC(dc,saved);return;}
             for(size_t i=0;i<series.size();++i){
                 auto& s=series[i];double top=100.0;
                 if(!percent(s.key)){top=*std::max_element(s.samples.begin(),s.samples.end())*1.1;if(top<=0)top=1;}

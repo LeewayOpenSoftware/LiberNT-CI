@@ -59,6 +59,14 @@ BEGIN
   MENUITEM "Remove folder mount point...",233
   MENUITEM "Add counters...\tCtrl+N",235
   MENUITEM "Remove selected counter\tDel",236
+  MENUITEM "Sample every 1 second",244
+  MENUITEM "Sample every 2 seconds",245
+  MENUITEM "Sample every 5 seconds",246
+  MENUITEM "Sample every 10 seconds",247
+  MENUITEM "Clear display",248
+  MENUITEM "Line view",249
+  MENUITEM "Histogram view",250
+  MENUITEM "Report view",251
  END
  POPUP "&Appearance"
  BEGIN

@@ -15,6 +15,7 @@
 #define HLOG orosi_pdh_HLOG
 #include <pdh.h>
 #undef HLOG
+#include <pdhmsg.h>
 using namespace orosi;
 int wmain(int argc,wchar_t** argv){
     HRESULT init=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
@@ -144,6 +145,28 @@ int wmain(int argc,wchar_t** argv){
                 for(size_t i=0;unchanged&&i<now.size();++i)unchanged=now[i].counter==before[i].counter&&now[i].instance==before[i].instance;
                 std::wcout<<L"perfmon failed assign: threw="<<threw<<L" unchanged="<<unchanged<<L"\n";
                 if(!threw||!unchanged){std::wcout<<L"FAIL partial counter change\n";++failures;}}
+            // wildcard counters: \Processor(*)\% Processor Time gives the same instances as an independent PDH query
+            {   auto wild=before;wild.push_back({L"Processor",L"*",L"% Processor Time"});perfAssign(wild);Sleep(1000);
+                auto now=inspect(Module::Performance,{},[]{return false;});std::set<Text> console;
+                for(auto& r:now){if(r.name!=L"% Processor Time")continue;
+                    auto path=Text(reinterpret_cast<const wchar_t*>(r.identity.data()),r.identity.size()/sizeof(wchar_t));
+                    if(path.find(L"(*)")==Text::npos)continue;console.insert(r.type);
+                    double v=r.value.empty()?-1:wcstod(r.value.c_str(),nullptr);
+                    if(v<0||v>100){std::wcout<<L"FAIL wildcard instance "<<r.type<<L" value "<<r.value<<L"\n";++failures;}}
+                std::set<Text> independent;PDH_HQUERY q{};PDH_HCOUNTER c{};
+                if(!PdhOpenQueryW(nullptr,0,&q)&&!PdhAddEnglishCounterW(q,L"\\Processor(*)\\% Processor Time",0,&c)&&!PdhCollectQueryData(q)){Sleep(500);PdhCollectQueryData(q);
+                    DWORD bytes=0,count=0;if(PdhGetFormattedCounterArrayW(c,PDH_FMT_DOUBLE,&bytes,&count,nullptr)==PDH_MORE_DATA){std::vector<BYTE> b(bytes);
+                        auto items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(b.data());
+                        if(!PdhGetFormattedCounterArrayW(c,PDH_FMT_DOUBLE,&bytes,&count,items))for(DWORD i=0;i<count;++i)independent.insert(items[i].szName);}}
+                if(q)PdhCloseQuery(q);
+                std::wcout<<L"perfmon wildcard: console "<<console.size()<<L" instances, independent "<<independent.size()<<L"\n";
+                if(console.empty()||console!=independent){std::wcout<<L"FAIL wildcard instances differ\n";++failures;}
+                // Clear display: the history restarts, so one sample later average == minimum == maximum == last
+                perfClear();now=inspect(Module::Performance,{},[]{return false;});bool cleared=!now.empty();
+                for(auto& r:now)if(r.cells.size()>=6&&!r.value.empty()&&!(r.cells[3]==r.value&&r.cells[4]==r.value&&r.cells[5]==r.value))cleared=false;
+                std::wcout<<L"perfmon clear: "<<(cleared?L"history restarted":L"history kept")<<L"\n";
+                if(!cleared){std::wcout<<L"FAIL Clear display kept the history\n";++failures;}
+                perfAssign(before);}
             std::wcout<<(failures?L"PERFMON FAIL ":L"PERFMON PASS ")<<failures<<L"\n";CoUninitialize();return failures?31:0;
         }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
