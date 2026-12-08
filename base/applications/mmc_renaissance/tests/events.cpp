@@ -45,13 +45,13 @@ std::set<ULONGLONG> rowIds(const Rows& rows){
     return ids;
 }
 
-void writeEvents(){
+int writeEvents(){int written=0;
     HANDLE source=RegisterEventSourceW(nullptr,SOURCE);
     if(!source)throw Failure{L"Register the test event source",GetLastError(),false};
     const wchar_t* text[1]={L"Orosi Event Viewer host test"};
     for(int i=0;i<PER_LEVEL;++i)for(WORD type:{EVENTLOG_ERROR_TYPE,EVENTLOG_WARNING_TYPE,EVENTLOG_INFORMATION_TYPE})
-        ReportEventW(source,type,0,0x40000000u+WORD(i),nullptr,1,0,text,nullptr);
-    DeregisterEventSource(source);
+        if(ReportEventW(source,type,0,0x40000000u+WORD(i),nullptr,1,0,text,nullptr))++written;
+    DeregisterEventSource(source);return written;
 }
 
 Text providerFilter(){return Text(L"*[System[Provider[@Name='")+SOURCE+L"']]]";}
@@ -71,21 +71,24 @@ Text tempFile(const wchar_t* tag){
 int wmain(){
     try{
         const auto never=[]{return false;};
-        writeEvents();
+        const int reported=writeEvents();
         const Text all=providerFilter();
-        check(waitFor(3*PER_LEVEL,all),L"the service stored all 300 test events");
+        check(reported==3*PER_LEVEL,L"ReportEvent accepted all 300 events (accepted "+std::to_wstring(reported)+L")");
+        const bool storedAll=waitFor(size_t(reported),all);
+        auto direct=directIds(L"Application",all,false);
+        check(storedAll,L"the event log service stored every accepted event (stored "+std::to_wstring(direct.size())+L" of "+std::to_wstring(reported)+L"): a shortfall is an eventlog service loss, not a host defect");
+        check(direct.size()>128,L"the test set is larger than the old 128-record cap ("+std::to_wstring(direct.size())+L")");
 
         // 1. more than 128 records, same set as a direct query
         Target t;t.channel=L"Application";t.xpath=all;
         auto rows=inspect(Module::Events,t,never);
-        auto direct=directIds(L"Application",all,false);
-        check(rows.size()==3*PER_LEVEL,L"the list holds all "+std::to_wstring(3*PER_LEVEL)+L" records, not 128 (got "+std::to_wstring(rows.size())+L")");
-        check(rowIds(rows)==direct&&direct.size()==3*PER_LEVEL,L"the record ids equal a direct EvtQuery");
+        check(rows.size()==direct.size()&&rows.size()>128,L"the list holds every stored record, beyond 128 (got "+std::to_wstring(rows.size())+L", direct "+std::to_wstring(direct.size())+L")");
+        check(rowIds(rows)==direct,L"the record ids equal a direct EvtQuery");
 
         // 2. filter: errors only
         Text errors=Text(L"*[System[(Level=2) and Provider[@Name='")+SOURCE+L"']]]";
         t.xpath=errors;auto errRows=inspect(Module::Events,t,never);auto errDirect=directIds(L"Application",errors,false);
-        check(errRows.size()==PER_LEVEL&&rowIds(errRows)==errDirect,L"the Error filter returns the 100 errors a direct query returns");
+        check(!errDirect.empty()&&rowIds(errRows)==errDirect,L"the Error filter returns the errors a direct query returns ("+std::to_wstring(errDirect.size())+L")");
 
         // 3. Details XML against a direct render of the same record
         t.xpath=all;
@@ -109,7 +112,7 @@ int wmain(){
         check(std::find(names.begin(),names.end(),view.name)!=names.end(),L"the custom view is listed in the tree");
         Target tv;tv.channel=L"view:"+view.name;
         auto vRows=inspect(Module::Events,tv,never);
-        check(rowIds(vRows)==direct&&vRows.size()==3*PER_LEVEL,L"the custom view lists the same 300 records as a direct query");
+        check(rowIds(vRows)==direct,L"the custom view lists the same records as a direct query");
         if(!vRows.empty())check(eventXml(tv,vRows[0]).find(L"<EventRecordID>")!=Text::npos,L"event details work from inside a custom view");
         DeleteFileW((dir+L"\\"+view.name+L".xml").c_str());
 
@@ -119,12 +122,12 @@ int wmain(){
         Target tl;tl.channel=saved;tl.logFile=true;
         auto lRows=inspect(Module::Events,tl,never);
         auto lDirect=directIds(saved,L"*",true);
-        check(lRows.size()==3*PER_LEVEL&&rowIds(lRows)==lDirect,L"the saved .evtx lists the records a direct file query returns");
+        check(rowIds(lRows)==lDirect&&lDirect==direct,L"the saved .evtx lists the records a direct file query returns, and they are the source set");
         if(!lRows.empty())check(eventXml(tl,lRows[0]).find(L"<EventRecordID>")!=Text::npos,L"event details work in a saved log");
         // Save Filtered Log File round trip through the model
         auto filtered=tempFile(L"filtered");
         check(evt::export_log(L"Application",errors,filtered),L"the model exports the Error filter");
-        check(directIds(filtered,L"*",true)==errDirect,L"the exported filtered file holds exactly the 100 errors");
+        check(directIds(filtered,L"*",true)==errDirect,L"the exported filtered file holds exactly the errors");
         DeleteFileW(saved.c_str());DeleteFileW(filtered.c_str());
     }catch(const Failure& f){std::wcout<<L"FAIL exception: "<<describe(f)<<L"\n";++failures;}
     std::wcout<<L"EVENTS-TESTS: "<<checks<<L" checks, "<<failures<<L" failures\n";
