@@ -66,6 +66,36 @@ int wmain(int argc,wchar_t** argv){
             std::wcout<<L"disposable-user independent readback ok: created+set+deleted "<<name<<std::endl;
             CoUninitialize();return 0;
         }
+        if(argc==4&&Text(argv[1])==L"secpol-right-ui"){
+            // Grant/revoke a user right through the SAME entry point the console Properties/Editor uses
+            // (writeSetting on a User Rights Assignment row), BOTH directions, on a disposable account.
+            Text name=argv[2],token=argv[3];
+            if(token.size()!=32||token.find_first_not_of(L"0123456789abcdef")!=Text::npos||name!=L"OrosiTest"+token.substr(0,10))return 60;
+            const Text right=L"SeTimeZonePrivilege";
+            createLocalUser({},name,L"P@ss-"+token,L"Orosi secpol-right-ui "+token);
+            auto hasRight=[&]()->int{ BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sl=sizeof(sid);wchar_t dom[256];DWORD dl=256;SID_NAME_USE su{};
+                if(!LookupAccountNameW(nullptr,name.c_str(),sid,&sl,dom,&dl,&su))return -1;
+                LSA_OBJECT_ATTRIBUTES oa{};oa.Length=sizeof(oa);LSA_HANDLE lsa=nullptr;
+                if(LsaOpenPolicy(nullptr,&oa,POLICY_LOOKUP_NAMES|POLICY_VIEW_LOCAL_INFORMATION,&lsa))return -1;
+                LSA_UNICODE_STRING* rights=nullptr;ULONG n=0;NTSTATUS s=LsaEnumerateAccountRights(lsa,sid,&rights,&n);int found=0;
+                if(!s&&rights){for(ULONG i=0;i<n;++i){Text rr(rights[i].Buffer,rights[i].Length/sizeof(wchar_t));if(rr==right){found=1;break;}}}
+                else if(s==NTSTATUS(0xC0000034L))found=0; else if(s){if(rights)LsaFreeMemory(rights);LsaClose(lsa);return -1;}
+                if(rights)LsaFreeMemory(rights);LsaClose(lsa);return found; };
+            Row r{right,L"User Rights Assignment",{}};
+            Text base=readSetting(Module::Security,{},r);
+            int before=hasRight();
+            writeSetting(Module::Security,{},r,base,base.empty()?name:base+L", "+name); // GRANT via console path
+            int granted=hasRight();
+            Text afterGrant=readSetting(Module::Security,{},r);
+            writeSetting(Module::Security,{},r,afterGrant,base);                        // REVOKE via console path
+            int revoked=hasRight();
+            deleteLocalUser({},name);
+            if(before!=0)return 61; // a fresh account must not already hold the right
+            if(granted!=1)return 62; // grant through the UI entry point did not take
+            if(revoked!=0)return 63; // revoke through the UI entry point did not take
+            std::wcout<<L"secpol-right-ui independent readback ok: grant+revoke via writeSetting on "<<name<<std::endl;
+            CoUninitialize();return 0;
+        }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
         if(argc==2&&Text(argv[1])==L"loopback"){
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));wincheck(GetComputerNameW(name,&length)!=0,L"Local computer name");Target target{name,false};

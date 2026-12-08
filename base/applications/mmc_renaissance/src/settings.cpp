@@ -45,6 +45,10 @@ Text setting(Module module,const Target& target,const Row& row,const Text* next)
         if(next){wincheck(SetVolumeLabelW(row.name.c_str(),next->c_str())!=FALSE,L"Set volume label");return *next;}
         wchar_t label[MAX_PATH]{};wincheck(GetVolumeInformationW(row.name.c_str(),label,MAX_PATH,nullptr,nullptr,nullptr,nullptr,0)!=FALSE,L"Read volume label");return label;
     }
+    if(module==Module::Security&&row.type==L"User Rights Assignment"){
+        if(next){applyUserRightHolders(target,row.name,*next);return userRightHolders(target,row.name);}
+        return userRightHolders(target,row.name);
+    }
     if(module==Module::Security){bool length=row.name==L"Minimum password length";
         if(next){auto n=integer(*next,length?LM20_PWLEN:24u);
             if(length){USER_MODALS_INFO_1001 info{n};netCheck(NetUserModalsSet(host,1001,reinterpret_cast<LPBYTE>(&info),&param),L"Set minimum password length");}
@@ -73,6 +77,7 @@ Text settingLabel(Module m,const Row& r){
     if(m==Module::Users||m==Module::Shares)return L"Comment";
     if(m==Module::Disks&&r.type==L"Volume")return L"Volume label";
     if(m==Module::Security&&r.type==L"Account policy")return r.name;
+    if(m==Module::Security&&r.type==L"User Rights Assignment")return L"Accounts holding this right (comma-separated; edits grant or revoke)";
     if(m==Module::Policy&&r.type==L"User configuration")return L"Screen saver timeout in seconds (blank removes policy)";
     return {};
 }
