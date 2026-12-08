@@ -48,18 +48,36 @@ BEGIN
   MENUITEM "New local user...",280
   MENUITEM "Delete selected user...",281
   MENUITEM "Set password for selected user...",282
+  MENUITEM "Delete selected certificate...",254
+  MENUITEM "Export selected certificate as PFX...",255
+  MENUITEM "Import PFX into selected store...",256
   MENUITEM "Create local group...",223
   MENUITEM "Add group member...",224
   MENUITEM "Remove group member...",225
   MENUITEM "Create shared folder...",226
+  MENUITEM "Share permissions...",246
+  MENUITEM "Stop sharing...",247
   MENUITEM "Enable selected device...",227
   MENUITEM "Disable selected device...",228
   MENUITEM "Uninstall selected device...",243
+  MENUITEM "Show &hidden devices",244
+  MENUITEM "Devices by &connection",245
   MENUITEM "Run selected task...",229
   MENUITEM "Stop selected task...",230
   MENUITEM "Edit registry policy...",231
   MENUITEM "Mount selected volume in folder...",232
   MENUITEM "Remove folder mount point...",233
+  MENUITEM "Initialize selected disk (MBR)...",270
+  MENUITEM "Create partition on selected disk...",271
+  MENUITEM "Delete selected partition...",272
+  MENUITEM "Format selected volume...",273
+  MENUITEM "Change or remove drive letter...",274
+  MENUITEM "Create task from XML file...",250
+  MENUITEM "Delete selected task...",251
+  MENUITEM "Create task folder...",252
+  MENUITEM "Delete selected task folder...",253
+  MENUITEM "Add counters...\tCtrl+N",235
+  MENUITEM "Remove selected counter\tDel",236
  END
  POPUP "&Appearance"
  BEGIN
@@ -133,6 +151,25 @@ BEGIN
  DEFPUSHBUTTON "OK",IDOK,140,110,52,17
  PUSHBUTTON "Cancel",IDCANCEL,199,110,52,17
 END
+
+10 DIALOGEX 0,0,420,230
+STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
+CAPTION "Add Counters"
+FONT 9,"Segoe UI"
+BEGIN
+ LTEXT "Available counters",-1,6,6,130,9
+ LISTBOX 101,6,17,130,186,LBS_NOTIFY|WS_VSCROLL|WS_TABSTOP|WS_BORDER
+ LTEXT "Counters of selected object",-1,142,6,130,9
+ LISTBOX 102,142,17,130,104,LBS_EXTENDEDSEL|WS_VSCROLL|WS_TABSTOP|WS_BORDER
+ LTEXT "Instances of selected object",-1,142,125,130,9
+ LISTBOX 103,142,136,130,67,LBS_EXTENDEDSEL|WS_VSCROLL|WS_TABSTOP|WS_BORDER
+ PUSHBUTTON "Add >>",104,278,17,40,15
+ PUSHBUTTON "<< Remove",106,278,36,40,15
+ LTEXT "Added counters",-1,322,6,92,9
+ LISTBOX 105,322,17,92,186,LBS_EXTENDEDSEL|WS_VSCROLL|WS_HSCROLL|WS_TABSTOP|WS_BORDER
+ DEFPUSHBUTTON "OK",IDOK,304,209,52,15
+ PUSHBUTTON "Cancel",IDCANCEL,362,209,52,15
+END
 7 DIALOGEX 0,0,330,200
 STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
 CAPTION "Choose event channel"
@@ -174,6 +211,8 @@ END
 #include <commctrl.h>
 #include "msconfig.rc"
 #include "devprops.rc"
+#include "svcprops.rc"
+#include "shareperm.rc"
 #pragma code_page(65001)
 #include "../upstream/base/applications/msinfo32/resource.h"
 #include "../upstream/base/applications/msinfo32/lang/en-US.rc"

@@ -18,13 +18,27 @@ void appendBootRows(Rows&);
 Text bootSetting(const Row&,const Text*);
 void appendRegistrations(Rows&);
 void appendVolumes(Rows&,const std::function<bool()>&);
-struct Target {Text machine; bool machineCertificates=false;Text channel=L"System";bool logFile=false;}; // logFile: channel is a saved .evtx/.evt path
+struct Target {Text machine; bool machineCertificates=false;Text channel=L"System";bool logFile=false;bool hiddenDevices=false;bool byConnection=false;}; // logFile: channel is a saved .evtx/.evt path; hiddenDevices: View > Show hidden devices; byConnection: View > Devices by connection
 struct Failure {Text where; DWORD code; bool hresult;};
 Text describe(const Failure&);
 void checked(HRESULT hr,const wchar_t* where);
 void wincheck(bool success,const wchar_t* where);
 bool validMachine(const Text&);
 Rows inspect(Module,const Target&,const std::function<bool()>& cancelled);
+// System Information pages: key (Target.channel), title, parent key, CIMV2 query (none for a container) and its three fields
+// perf_session.cpp: Performance Monitor's live PDH counters, their sample rows and the Add Counters dialog
+struct PerfCounter {Text object,instance,counter;};
+Rows perfSample();
+std::vector<PerfCounter> perfCounters();
+void perfAssign(const std::vector<PerfCounter>&);
+std::vector<Text> perfObjects();
+void perfObjectItems(const Text& object,std::vector<Text>& counters,std::vector<Text>& instances);
+bool chooseCounters(HWND owner);
+struct InfoCategory {const wchar_t *key,*title,*parent,*query,*a,*b,*c;};
+const std::vector<InfoCategory>& infoCategories();
+struct InfoDocuments {Text text,xml;}; // info_report.cpp: /report and /nfo contents (UTF-16 with BOM)
+InfoDocuments infoDocuments(Target,const std::function<bool()>& stop);
+bool xmlChar(wchar_t); // a single UTF-16 unit allowed in XML 1.0 (surrogates are checked in pairs by the writer)
 bool hasPermissions(Module);
 Text permissions(Module,const Target&,const Text&);
 void enableTask(const Target&,const Text&,bool);
@@ -35,10 +49,14 @@ long countDocumentSnapins(const Text&);
 Text modulePath();
 Text systemPath(const Text& name);
 Text quote(const Text&);
-enum ObjectCommand { CreateGroup=223,AddMember,RemoveMember,CreateShare,EnableDevice,DisableDevice,RunTask,EndTask,MountFolder=232,UnmountFolder,CreateUser=280,DeleteUser,SetPassword };
+enum ObjectCommand { CreateGroup=223,AddMember,RemoveMember,CreateShare,EnableDevice,DisableDevice,RunTask,EndTask,MountFolder=232,UnmountFolder,NewTask=250,DeleteTask,NewTaskFolder,DeleteTaskFolder,DiskInitialize=270,DiskCreatePartition,DiskDeletePartition,DiskFormat,DiskLetter,CreateUser=280,DeleteUser,SetPassword };
 Text folderMountPath(const Text&);
 void manageObject(HWND,int,const Target&,const Row*);
 void controlTask(const Target&,const Text&,bool);
+void registerTask(const Target&,const Text& path,const Text& xml,bool replace);
+void deleteTask(const Target&,const Text& path);
+void createTaskFolder(const Target&,const Text& path);
+void deleteTaskFolder(const Target&,const Text& path);
 DWORD parsePolicyNumber(const Text&);
 void editRegistryPolicy(HWND,const Target&,bool);
 Text settingLabel(Module,const Row&);
@@ -97,11 +115,33 @@ struct DeviceInfo{Text instance,name,classDescription,manufacturer,location,stat
 DeviceInfo deviceInfo(const Text& instance);
 Text deviceStatusText(bool present,bool started,ULONG problem);
 bool showDeviceProperties(HWND owner,const Text& instance); // true when the device was changed
+// service_props.cpp (Orosi): Services properties (General, Log On, Recovery, Dependencies).
+struct ServiceAce{Text account,sid;bool allow=true;DWORD mask=0;};
+struct ServiceDetail{Text name,displayName,description,path;ServiceConfig config;DWORD state=0,accepted=0;std::vector<Text> dependsOn,dependents;Text owner,sddl;std::vector<ServiceAce> aces;};
+Text serviceRights(DWORD mask); // Security page wording of a service access mask
+ServiceDetail serviceDetail(const Target&,const Text& name);
+bool showServiceProperties(HWND owner,const Target&,const Text& name); // true when the service was changed
+// share_ops.cpp: Shared Folders share permissions and Stop sharing.
+struct ShareAce{Text account,sid;bool allow=true;DWORD mask=0;};
+struct SharePermissions{std::vector<ShareAce> aces;bool defaulted=false;}; // defaulted: no stored descriptor (Everyone Read)
+SharePermissions sharePermissions(const Target&,const Text& share);
+void setSharePermissions(const Target&,const Text& share,const std::vector<ShareAce>&);
+void stopSharing(const Target&,const Text& share);
+Text shareRights(DWORD mask);
+bool showSharePermissions(HWND owner,const Target&,const Text& share); // true when written
+// cert_ops.cpp: Certificates delete and PFX import/export (row.type = store, row.identity = SHA-1).
+void deleteCertificate(const Target&,const Row&);
+bool certificateHasKey(const Target&,const Row&);
+void exportPfx(const Target&,const Row&,const Text& file,const Text& password,bool withKey);
+size_t importPfx(const Target&,const Text& store,const Text& file,const Text& password,bool exportable=false); // keys stay non-exportable unless asked, as the Windows wizard
+bool certificateCommand(HWND owner,const Target&,const Row&,int command); // 0 delete, 1 export PFX, 2 import PFX; true when the store changed
 // msconfig_dialog.cpp: System Configuration state shared by the dialog and the tests.
 struct BootEntryConfig{GUID id;Text description;ULONGLONG safe=~0ull;bool altShell=false,quiet=false,bootlog=false,basevideo=false,sos=false;};
 struct BootConfig{std::vector<BootEntryConfig> entries;GUID def{},current{};bool haveCurrent=false;ULONGLONG timeout=30;Text store;};
 BootConfig readBootConfig();
 bool writeBootConfig(const BootConfig&); // true when the store changed
+// Starts <System32>\program by full path (no ShellExecute); the started image path is returned in image.
+DWORD startSystemTool(const wchar_t* program,const wchar_t* args,Text* image=nullptr,HANDLE* process=nullptr);
 void msconfigDisableService(const Text& name);
 void msconfigRestoreService(const Text& name);
 void applyStartupSelection(DWORD mode,bool loadServices,bool loadStartup); // mode 0 normal, 1 diagnostic, 2 selective

@@ -92,7 +92,7 @@ Rows services(const Target& t,const Cancel& stop){
     return out;
 }
 Rows devices(const Target& t,const Cancel& stop){
-    HDEVINFO h=SetupDiGetClassDevsExW(nullptr,nullptr,nullptr,DIGCF_ALLCLASSES|DIGCF_PRESENT,nullptr,remote(t),nullptr);
+    HDEVINFO h=SetupDiGetClassDevsExW(nullptr,nullptr,nullptr,DIGCF_ALLCLASSES|(t.hiddenDevices?0:DIGCF_PRESENT),nullptr,remote(t),nullptr);
     wincheck(h!=INVALID_HANDLE_VALUE,L"Open device inventory");
     Owner<HDEVINFO,SetupDiDestroyDeviceInfoList> owner(h);Rows out;
     for(DWORD i=0;out.size()<limit;++i){
@@ -103,6 +103,11 @@ Rows devices(const Target& t,const Cancel& stop){
             if(!SetupDiGetDeviceRegistryPropertyW(h,&d,key,&type,reinterpret_cast<BYTE*>(buf),sizeof(buf)-sizeof(wchar_t),nullptr)||type!=REG_SZ)return Text{};
             return Text(buf);};
         auto label=property(SPDRP_FRIENDLYNAME);if(label.empty())label=property(SPDRP_DEVICEDESC);
+        if(t.hiddenDevices){DEVINST present=0;if(t.machine.empty()&&CM_Locate_DevNodeW(&present,id,CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS)label=(label.empty()?Text(id):label)+L" (not connected)";}
+        if(t.byConnection&&t.machine.empty()){ // keyed by the parent devnode so a tree node lists its children
+            Text parent;DEVINST node=0,up=0;wchar_t pid[MAX_DEVICE_ID_LEN]{};
+            if(CM_Locate_DevNodeW(&node,id,CM_LOCATE_DEVNODE_NORMAL)==CR_SUCCESS&&CM_Get_Parent(&up,node,0)==CR_SUCCESS&&CM_Get_Device_IDW(up,pid,MAX_DEVICE_ID_LEN,0)==CR_SUCCESS)parent=pid;
+            Text name=label.empty()?Text(id):label;out.push_back({name,parent,id,{},{name,property(SPDRP_CLASS),id}});continue;}
         out.push_back({label.empty()?id:label,property(SPDRP_CLASS),id});
     }
     std::stable_sort(out.begin(),out.end(),[](const Row& a,const Row& b){int c=_wcsicmp(a.type.c_str(),b.type.c_str());return c?c<0:_wcsicmp(a.name.c_str(),b.name.c_str())<0;});
@@ -222,7 +227,8 @@ Rows tasks(const Target& t,const Cancel& stop){
             out.push_back({static_cast<const wchar_t*>(path),L"Scheduled task",state>=0&&state<=4?states[state]:L"Unknown"});
             if(t.machine.empty())appendTaskHistory(out,static_cast<const wchar_t*>(path),item.Get());}
         ComPtr<ITaskFolderCollection> folders;checked(folder->GetFolders(0,&folders),L"Enumerate task folders");checked(folders->get_Count(&n),L"Folder count");
-        for(LONG i=1;i<=n&&pending.size()<limit;++i){ComPtr<ITaskFolder> child;checked(folders->get_Item(_variant_t(i),&child),L"Read folder");pending.push_back(child);}
+        for(LONG i=1;i<=n&&pending.size()<limit;++i){ComPtr<ITaskFolder> child;checked(folders->get_Item(_variant_t(i),&child),L"Read folder");
+            _bstr_t folderPath;if(child->get_Path(folderPath.GetAddress())==S_OK)out.push_back({static_cast<const wchar_t*>(folderPath),L"Task folder",{}});pending.push_back(child);}
     }return out;
 }
 // Local Security Policy read tree. Each row's type is the navigation category (views.cpp)
@@ -355,19 +361,56 @@ void applyUserRightHolders(const Target& t,const Text& right,const Text& desired
     for(auto& kv:want)if(!current.count(kv.first)){NTSTATUS a=LsaAddAccountRights(h,kv.second.data(),&r,1);if(a)throw Failure{L"Grant user right (already applied: "+(applied.empty()?Text(L"none"):applied)+L")",LsaNtStatusToWinError(a),false};applied+=L"+"+kv.first+L" ";}
     for(auto& kv:current)if(!want.count(kv.first)){NTSTATUS a=LsaRemoveAccountRights(h,kv.second.data(),FALSE,&r,1);if(a&&a!=NTSTATUS(0xC0000034L))throw Failure{L"Remove user right (already applied: "+(applied.empty()?Text(L"none"):applied)+L")",LsaNtStatusToWinError(a),false};applied+=L"-"+kv.first+L" ";}
 }
+// System Information's Windows 11 category tree: each page is one CIMV2 query (INFO-1 classes); a
+// container page has no query. Fields a, b, c fill the Item, Category and Value columns.
+const std::vector<InfoCategory>& infoCategories(){
+    static const std::vector<InfoCategory> list={
+        {L"hw",L"Hardware Resources",nullptr,nullptr,nullptr,nullptr,nullptr},
+        {L"hw.dma",L"DMA",L"hw",L"SELECT Name,DMAChannel,Status FROM Win32_DMAChannel",L"Name",L"DMAChannel",L"Status"},
+        {L"hw.io",L"I/O",L"hw",L"SELECT Name,StartingAddress,Status FROM Win32_PortResource",L"Name",L"StartingAddress",L"Status"},
+        {L"hw.irq",L"IRQs",L"hw",L"SELECT Name,IRQNumber,Shareable FROM Win32_IRQResource",L"Name",L"IRQNumber",L"Shareable"},
+        {L"hw.mem",L"Memory",L"hw",L"SELECT Name,StartingAddress,Status FROM Win32_DeviceMemoryAddress",L"Name",L"StartingAddress",L"Status"},
+        {L"comp",L"Components",nullptr,nullptr,nullptr,nullptr,nullptr},
+        {L"comp.display",L"Display",L"comp",L"SELECT Name,VideoProcessor,CurrentHorizontalResolution FROM Win32_VideoController",L"Name",L"VideoProcessor",L"CurrentHorizontalResolution"},
+        {L"comp.sound",L"Sound Device",L"comp",L"SELECT Name,Manufacturer,Status FROM Win32_SoundDevice",L"Name",L"Manufacturer",L"Status"},
+        {L"comp.input",L"Input",L"comp",nullptr,nullptr,nullptr,nullptr},
+        {L"comp.input.kbd",L"Keyboard",L"comp.input",L"SELECT Name,Description,Layout FROM Win32_Keyboard",L"Name",L"Description",L"Layout"},
+        {L"comp.input.mouse",L"Pointing Device",L"comp.input",L"SELECT Name,HardwareType,PNPDeviceID FROM Win32_PointingDevice",L"Name",L"HardwareType",L"PNPDeviceID"},
+        {L"comp.network",L"Network Adapter",L"comp",L"SELECT Name,AdapterType,MACAddress FROM Win32_NetworkAdapter",L"Name",L"AdapterType",L"MACAddress"},
+        {L"comp.storage",L"Storage",L"comp",nullptr,nullptr,nullptr,nullptr},
+        {L"comp.storage.drives",L"Drives",L"comp.storage",L"SELECT DeviceID,FileSystem,Size FROM Win32_LogicalDisk",L"DeviceID",L"FileSystem",L"Size"},
+        {L"comp.storage.disks",L"Disks",L"comp.storage",L"SELECT Model,InterfaceType,Size FROM Win32_DiskDrive",L"Model",L"InterfaceType",L"Size"},
+        {L"comp.cdrom",L"CD-ROM",L"comp",L"SELECT Name,Drive,MediaLoaded FROM Win32_CDROMDrive",L"Name",L"Drive",L"MediaLoaded"},
+        {L"comp.usb",L"USB",L"comp",L"SELECT Name,Manufacturer,PNPDeviceID FROM Win32_USBController",L"Name",L"Manufacturer",L"PNPDeviceID"},
+        {L"sw",L"Software Environment",nullptr,nullptr,nullptr,nullptr,nullptr},
+        {L"sw.drivers",L"System Drivers",L"sw",L"SELECT Name,State,PathName FROM Win32_SystemDriver",L"Name",L"State",L"PathName"},
+        {L"sw.env",L"Environment Variables",L"sw",L"SELECT Name,UserName,VariableValue FROM Win32_Environment",L"Name",L"UserName",L"VariableValue"},
+        {L"sw.tasks",L"Running Tasks",L"sw",L"SELECT Name,ProcessId,ExecutablePath FROM Win32_Process",L"Name",L"ProcessId",L"ExecutablePath"},
+        {L"sw.services",L"Services",L"sw",L"SELECT Name,State,StartMode FROM Win32_Service",L"Name",L"State",L"StartMode"},
+        {L"sw.startup",L"Startup Programs",L"sw",L"SELECT Name,Location,Command FROM Win32_StartupCommand",L"Name",L"Location",L"Command"},
+    };
+    return list;
+}
 Rows inspect(Module m,const Target& t,const Cancel& stop){
     if(!validMachine(t.machine))throw Failure{L"Invalid computer name",ERROR_INVALID_NAME,false};
     checkpoint(stop);
     switch(m){
-    case Module::Information:if(t.machine.empty())return localSummary();return wmi(t,L"ROOT\\CIMV2",L"SELECT Caption,Version,CSName FROM Win32_OperatingSystem",L"CSName",L"Caption",L"Version",stop);
+    case Module::Information:
+        for(auto& c:infoCategories())if(t.channel==c.key)return c.query?wmi(t,L"ROOT\\CIMV2",c.query,c.a,c.b,c.c,stop):Rows{};
+        if(t.machine.empty())return localSummary();return wmi(t,L"ROOT\\CIMV2",L"SELECT Caption,Version,CSName FROM Win32_OperatingSystem",L"CSName",L"Caption",L"Version",stop);
     case Module::Computer:{
         auto rows=wmi(t,L"ROOT\\CIMV2",L"SELECT Name,Manufacturer,Model FROM Win32_ComputerSystem",L"Name",L"Manufacturer",L"Model",stop);
         if(t.machine.empty())appendRegistrations(rows);return rows;}
     case Module::Configuration:{auto startup=wmi(t,L"ROOT\\CIMV2",L"SELECT Name,Location,Command FROM Win32_StartupCommand",L"Name",L"Location",L"Command",stop);if(t.machine.empty())appendBootRows(startup);for(auto& svc:services(t,stop)){if(startup.size()>=limit)break;startup.push_back({svc.name,L"Service startup",svc.type});}return startup;}
     case Module::Disks:{auto disks=wmi(t,L"ROOT\\CIMV2",L"SELECT DeviceID,Model,Size FROM Win32_DiskDrive",L"DeviceID",L"Model",L"Size",stop);auto parts=wmi(t,L"ROOT\\CIMV2",L"SELECT DeviceID,Type,Size FROM Win32_DiskPartition",L"DeviceID",L"Type",L"Size",stop);
+        if(t.machine.empty()){auto offsets=wmi(t,L"ROOT\\CIMV2",L"SELECT DeviceID,StartingOffset,Size FROM Win32_DiskPartition",L"DeviceID",L"StartingOffset",L"Size",stop);
+            for(auto& p:parts)for(auto& o:offsets)if(o.name==p.name){ULONGLONG v=_wcstoui64(o.type.c_str(),nullptr,10);p.identity.resize(sizeof(v));std::memcpy(p.identity.data(),&v,sizeof(v));break;}}
         auto count=std::min(parts.size(),limit-disks.size());disks.insert(disks.end(),parts.begin(),parts.begin()+count);
         if(disks.size()<limit&&t.machine.empty())appendVolumes(disks,stop);return disks;}
-    case Module::Performance:return wmi(t,L"ROOT\\CIMV2",L"SELECT Name,PercentProcessorTime,PercentIdleTime FROM Win32_PerfFormattedData_PerfOS_Processor",L"Name",L"PercentProcessorTime",L"PercentIdleTime",stop);
+    case Module::Performance:
+        // PDH has no remote machine path on Orosi yet; a remote target keeps the WMI processor view
+        if(t.machine.empty())return perfSample();
+        return wmi(t,L"ROOT\\CIMV2",L"SELECT Name,PercentProcessorTime,PercentIdleTime FROM Win32_PerfFormattedData_PerfOS_Processor",L"Name",L"PercentProcessorTime",L"PercentIdleTime",stop);
     case Module::Policy:{
         ComPtr<IGroupPolicyObject> gpo;
         checked(CoCreateInstance(CLSID_GroupPolicyObject,nullptr,CLSCTX_INPROC_SERVER,IID_IGroupPolicyObject,reinterpret_cast<void**>(gpo.GetAddressOf())),L"Create Group Policy object");
