@@ -15,6 +15,20 @@ INT_PTR CALLBACK fieldsProc(HWND h,UINT m,WPARAM w,LPARAM l){
         GetDlgItemTextW(h,91,a,257);GetDlgItemTextW(h,93,b,1025);if(!*a)return TRUE;p->first=a;p->second=b;EndDialog(h,IDOK);return TRUE;}
     if(m==WM_COMMAND&&LOWORD(w)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;
 }
+struct PasswordPrompt{Text title,nameLabel,name,password;bool wantName;};
+INT_PTR CALLBACK passwordProc(HWND h,UINT m,WPARAM w,LPARAM l){
+    if(m==WM_INITDIALOG){auto p=reinterpret_cast<PasswordPrompt*>(l);SetWindowLongPtrW(h,DWLP_USER,l);SetWindowTextW(h,p->title.c_str());
+        if(p->wantName){SetDlgItemTextW(h,110,p->nameLabel.c_str());SendDlgItemMessageW(h,111,EM_SETLIMITTEXT,256,0);}
+        else{ShowWindow(GetDlgItem(h,110),SW_HIDE);ShowWindow(GetDlgItem(h,111),SW_HIDE);}
+        SendDlgItemMessageW(h,112,EM_SETLIMITTEXT,256,0);SendDlgItemMessageW(h,113,EM_SETLIMITTEXT,256,0);return TRUE;}
+    if(m==WM_COMMAND&&LOWORD(w)==IDOK){auto p=reinterpret_cast<PasswordPrompt*>(GetWindowLongPtrW(h,DWLP_USER));
+        wchar_t nm[257]{},pw[257]{},cf[257]{};if(p->wantName)GetDlgItemTextW(h,111,nm,257);GetDlgItemTextW(h,112,pw,257);GetDlgItemTextW(h,113,cf,257);
+        if(wcscmp(pw,cf)){SecureZeroMemory(pw,sizeof(pw));SecureZeroMemory(cf,sizeof(cf));MessageBoxW(h,L"The passwords do not match.",L"Local user",MB_OK|MB_ICONWARNING);return TRUE;}
+        if(p->wantName&&!*nm){SecureZeroMemory(pw,sizeof(pw));SecureZeroMemory(cf,sizeof(cf));MessageBoxW(h,L"Enter a user name.",L"Local user",MB_OK|MB_ICONWARNING);return TRUE;}
+        p->name=nm;p->password=pw;SecureZeroMemory(nm,sizeof(nm));SecureZeroMemory(pw,sizeof(pw));SecureZeroMemory(cf,sizeof(cf));EndDialog(h,IDOK);return TRUE;}
+    if(m==WM_COMMAND&&LOWORD(w)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;
+}
+void wipe(Text& s){if(!s.empty())SecureZeroMemory(&s[0],s.size()*sizeof(wchar_t));s.clear();}
 void checkNet(DWORD status,const wchar_t* action){if(status!=NERR_Success)throw Failure{action,status,false};}
 bool confirm(HWND h,const Target& t,const Text& action){Text msg=action+L"\r\nComputer: "+(t.machine.empty()?L"local computer":t.machine);
     return MessageBoxW(h,msg.c_str(),L"Confirm administrative change",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;}
@@ -61,10 +75,11 @@ void setLocalGroupMember(const Target& t,const Text& group,const Text& account,b
 void manageObject(HWND h,int id,const Target& target,const Row* chosen){
     Text machine=L"\\\\"+target.machine;auto server=target.machine.empty()?nullptr:machine.data();
     if(id==CreateUser){
-        Fields fields{L"New local user",L"User name",L"Password",{},{}};
-        if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
-        if(!confirm(h,target,L"Create local user "+fields.first+L"?"))return;
-        createLocalUser(target,fields.first,fields.second,L"");return;
+        PasswordPrompt p{L"New local user",L"User name",{},{},true};
+        if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(70),h,passwordProc,reinterpret_cast<LPARAM>(&p))!=IDOK){wipe(p.password);return;}
+        if(!confirm(h,target,L"Create local user "+p.name+L"?")){wipe(p.password);return;}
+        try{createLocalUser(target,p.name,p.password,L"");}catch(...){wipe(p.password);throw;}
+        wipe(p.password);return;
     }
     if(id==CreateGroup||id==CreateShare){
         bool group=id==CreateGroup;Fields fields{group?L"Create local group":L"Create share",group?L"Group name":L"Share name",group?L"Comment":L"Existing absolute folder path on the selected computer",{},{}};
@@ -80,10 +95,11 @@ void manageObject(HWND h,int id,const Target& target,const Row* chosen){
     if(id==DeleteUser||id==SetPassword){
         if(row.type!=L"User")throw Failure{L"Select a local user",ERROR_INVALID_PARAMETER,false};
         if(id==DeleteUser){if(!confirm(h,target,L"Delete local user "+row.name+L"?"))return;deleteLocalUser(target,row.name);return;}
-        Fields fields{L"Set password for "+row.name,L"New password",{},{},{}};
-        if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
-        if(!confirm(h,target,L"Set a new password for "+row.name+L"?"))return;
-        setLocalUserPassword(target,row.name,fields.first);return;
+        PasswordPrompt p{L"Set password for "+row.name,{},{},{},false};
+        if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(70),h,passwordProc,reinterpret_cast<LPARAM>(&p))!=IDOK){wipe(p.password);return;}
+        if(!confirm(h,target,L"Set a new password for "+row.name+L"?")){wipe(p.password);return;}
+        try{setLocalUserPassword(target,row.name,p.password);}catch(...){wipe(p.password);throw;}
+        wipe(p.password);return;
     }
     if(id==MountFolder||id==UnmountFolder){
         if(!target.machine.empty()||row.type!=L"Volume")throw Failure{L"Select a local volume",ERROR_INVALID_PARAMETER,false};

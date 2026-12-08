@@ -45,9 +45,9 @@ BEGIN
   MENUITEM "Live event updates",220
   MENUITEM "Import certificate into selected store...",221
   MENUITEM "Export selected certificate...",222
-  MENUITEM "New local user...",244
-  MENUITEM "Delete selected user...",245
-  MENUITEM "Set password for selected user...",246
+  MENUITEM "New local user...",260
+  MENUITEM "Delete selected user...",261
+  MENUITEM "Set password for selected user...",262
   MENUITEM "Create local group...",223
   MENUITEM "Add group member...",224
   MENUITEM "Remove group member...",225
@@ -118,6 +118,20 @@ BEGIN
  EDITTEXT 93,7,57,291,15,ES_AUTOHSCROLL
  DEFPUSHBUTTON "Continue",IDOK,186,88,54,17
  PUSHBUTTON "Cancel",IDCANCEL,245,88,54,17
+END
+70 DIALOGEX 0,0,260,134
+STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
+CAPTION "Local user"
+FONT 9,"Segoe UI"
+BEGIN
+ LTEXT "",110,7,6,246,11
+ EDITTEXT 111,7,18,246,14,ES_AUTOHSCROLL
+ LTEXT "&Password",-1,7,39,246,11
+ EDITTEXT 112,7,51,246,14,ES_PASSWORD|ES_AUTOHSCROLL
+ LTEXT "&Confirm password",-1,7,72,246,11
+ EDITTEXT 113,7,84,246,14,ES_PASSWORD|ES_AUTOHSCROLL
+ DEFPUSHBUTTON "OK",IDOK,140,110,52,17
+ PUSHBUTTON "Cancel",IDCANCEL,199,110,52,17
 END
 7 DIALOGEX 0,0,330,200
 STYLE DS_SETFONT|DS_MODALFRAME|WS_POPUP|WS_CAPTION|WS_SYSMENU
