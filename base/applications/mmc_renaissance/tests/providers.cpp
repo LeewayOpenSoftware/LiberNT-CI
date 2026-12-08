@@ -139,6 +139,34 @@ int wmain(int argc,wchar_t** argv){
             std::wcout<<L"disposable-group-member independent readback ok: add/remove via NetLocalGroupGetMembers "<<name<<L" in "<<grp<<std::endl;
             CoUninitialize();return 0;
         }
+        if(argc==4&&Text(argv[1])==L"secpol-right-del"){
+            // The editor must accept a holder it displays as a raw SID (a deleted account): grant to a
+            // disposable account, delete it (its SID becomes a stale holder shown as "S-1-..."), re-save the
+            // list WITH that SID present (must not throw -> ConvertStringSidToSid), then remove it and read gone.
+            Text name=argv[2],token=argv[3];
+            if(token.size()!=32||token.find_first_not_of(L"0123456789abcdef")!=Text::npos||name!=L"OrosiTest"+token.substr(0,10))return 90;
+            const Text right=L"SeTimeZonePrivilege";
+            createLocalUser({},name,L"P@ss-"+token,L"Orosi del-sid test "+token);
+            BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sl=sizeof(sid);wchar_t dom[256];DWORD dl=256;SID_NAME_USE su{};
+            if(!LookupAccountNameW(nullptr,name.c_str(),sid,&sl,dom,&dl,&su)){deleteLocalUser({},name);return 91;}
+            LPWSTR sidStr=nullptr;ConvertSidToStringSidW(sid,&sidStr);Text sidText=sidStr?sidStr:L"";if(sidStr)LocalFree(sidStr);
+            Row r{right,L"User Rights Assignment",{}};
+            Text base=readSetting(Module::Security,{},r);
+            writeSetting(Module::Security,{},r,base,base.empty()?name:base+L", "+name); // grant via editor
+            deleteLocalUser({},name);                                                   // account gone -> stale SID holder
+            Text afterDel=readSetting(Module::Security,{},r);
+            int verdict=0;
+            if(afterDel.find(sidText)==Text::npos)verdict=92;                           // editor must show the deleted account's SID
+            else{ writeSetting(Module::Security,{},r,afterDel,afterDel+L" ");            // re-save same set (parses the SID string)
+                Text mid=readSetting(Module::Security,{},r);
+                if(mid.find(sidText)==Text::npos)verdict=93;                            // the SID holder survives a save
+                else{ writeSetting(Module::Security,{},r,mid,base);                     // remove the stale SID via the editor
+                    if(readSetting(Module::Security,{},r).find(sidText)!=Text::npos)verdict=94; } }
+            if(verdict){ // best effort: leave the right as we found it
+                try{writeSetting(Module::Security,{},r,readSetting(Module::Security,{},r),base);}catch(...){} return verdict; }
+            std::wcout<<L"secpol-right-del independent readback ok: deleted-account SID "<<sidText<<L" editable then removed"<<std::endl;
+            CoUninitialize();return 0;
+        }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
         if(argc==2&&Text(argv[1])==L"loopback"){
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));wincheck(GetComputerNameW(name,&length)!=0,L"Local computer name");Target target{name,false};

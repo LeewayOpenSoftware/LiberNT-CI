@@ -314,9 +314,15 @@ Text userRightHolders(const Target& t,const Text& right){
     PVOID list=nullptr;ULONG count=0;NTSTATUS e=LsaEnumerateAccountsWithUserRight(h,&r,&list,&count);
     std::set<Text> names;
     if(!e&&list){Owner<PVOID,LsaFreeMemory> owned(list);auto items=static_cast<LSA_ENUMERATION_INFORMATION*>(list);
-        for(ULONG i=0;i<count;++i){wchar_t acct[256]{},dom[256]{};DWORD a=256,b=256;SID_NAME_USE use{};
-            if(LookupAccountSidW(t.machine.empty()?nullptr:t.machine.c_str(),items[i].Sid,acct,&a,dom,&b,&use))names.insert((*dom?Text(dom)+L"\\":Text{})+acct);
-            else{LPWSTR sid=nullptr;if(ConvertSidToStringSidW(items[i].Sid,&sid)){names.insert(sid);LocalFree(sid);}else names.insert(L"(unresolved SID)");}}}
+        for(ULONG i=0;i<count;++i){Text shown;
+            wchar_t acct[256]{},dom[256]{};DWORD a=256,b=256;SID_NAME_USE use{};
+            if(LookupAccountSidW(t.machine.empty()?nullptr:t.machine.c_str(),items[i].Sid,acct,&a,dom,&b,&use)){
+                Text nm=(*dom?Text(dom)+L"\\":Text{})+acct;
+                // only show the name if it resolves back to this exact SID, so the editor can round-trip it
+                BYTE back[SECURITY_MAX_SID_SIZE];DWORD bl=sizeof(back);wchar_t d2[256];DWORD dl2=256;SID_NAME_USE u2{};
+                if(LookupAccountNameW(t.machine.empty()?nullptr:t.machine.c_str(),nm.c_str(),back,&bl,d2,&dl2,&u2)&&EqualSid(back,items[i].Sid))shown=nm;}
+            if(shown.empty()){LPWSTR ss=nullptr;if(ConvertSidToStringSidW(items[i].Sid,&ss)){shown=ss;LocalFree(ss);}} // else fall back to the SID string
+            if(!shown.empty())names.insert(shown);}}
     Text out;for(auto& n:names){if(!out.empty())out+=L", ";out+=n;}return out;
 }
 void applyUserRightHolders(const Target& t,const Text& right,const Text& desired){
@@ -336,11 +342,18 @@ void applyUserRightHolders(const Target& t,const Text& right,const Text& desired
         for(ULONG i=0;i<count;++i){LPWSTR ss=nullptr;if(ConvertSidToStringSidW(items[i].Sid,&ss)){DWORD len=GetLengthSid(items[i].Sid);std::vector<BYTE> b(len);CopySid(len,b.data(),items[i].Sid);current[ss]=b;LocalFree(ss);}}}
     if(list)LsaFreeMemory(list);
     std::map<Text,std::vector<BYTE>> want;
-    for(auto& name:split(desired)){BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sl=sizeof(sid);wchar_t dom[256];DWORD dl=256;SID_NAME_USE use{};
-        if(!LookupAccountNameW(t.machine.empty()?nullptr:t.machine.c_str(),name.c_str(),sid,&sl,dom,&dl,&use))throw Failure{L"Resolve account for user right",GetLastError(),false};
-        LPWSTR ss=nullptr;if(ConvertSidToStringSidW(sid,&ss)){want[ss]=std::vector<BYTE>(sid,sid+sl);LocalFree(ss);}}
-    for(auto& kv:want)if(!current.count(kv.first)){NTSTATUS a=LsaAddAccountRights(h,kv.second.data(),&r,1);if(a)throw Failure{L"Grant user right",LsaNtStatusToWinError(a),false};}
-    for(auto& kv:current)if(!want.count(kv.first)){NTSTATUS a=LsaRemoveAccountRights(h,kv.second.data(),FALSE,&r,1);if(a)throw Failure{L"Remove user right",LsaNtStatusToWinError(a),false};}
+    for(auto& entry:split(desired)){
+        std::vector<BYTE> sidbytes;
+        if(entry.size()>2&&(entry[0]==L'S'||entry[0]==L's')&&entry[1]==L'-'){ // a raw SID string (e.g. a deleted account) the editor shows
+            PSID p=nullptr;if(!ConvertStringSidToSidW(entry.c_str(),&p))throw Failure{L"Parse SID for user right",GetLastError(),false};
+            DWORD len=GetLengthSid(p);sidbytes.assign(static_cast<BYTE*>(p),static_cast<BYTE*>(p)+len);LocalFree(p);}
+        else{BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sl=sizeof(sid);wchar_t dom[256];DWORD dl=256;SID_NAME_USE use{};
+            if(!LookupAccountNameW(t.machine.empty()?nullptr:t.machine.c_str(),entry.c_str(),sid,&sl,dom,&dl,&use))throw Failure{L"Resolve account for user right",GetLastError(),false};
+            sidbytes.assign(sid,sid+sl);}
+        LPWSTR ss=nullptr;if(ConvertSidToStringSidW(sidbytes.data(),&ss)){want[ss]=sidbytes;LocalFree(ss);}}
+    Text applied; // report what already took effect if a later step fails (the edit is not atomic)
+    for(auto& kv:want)if(!current.count(kv.first)){NTSTATUS a=LsaAddAccountRights(h,kv.second.data(),&r,1);if(a)throw Failure{L"Grant user right (already applied: "+(applied.empty()?Text(L"none"):applied)+L")",LsaNtStatusToWinError(a),false};applied+=L"+"+kv.first+L" ";}
+    for(auto& kv:current)if(!want.count(kv.first)){NTSTATUS a=LsaRemoveAccountRights(h,kv.second.data(),FALSE,&r,1);if(a&&a!=NTSTATUS(0xC0000034L))throw Failure{L"Remove user right (already applied: "+(applied.empty()?Text(L"none"):applied)+L")",LsaNtStatusToWinError(a),false};applied+=L"-"+kv.first+L" ";}
 }
 Rows inspect(Module m,const Target& t,const Cancel& stop){
     if(!validMachine(t.machine))throw Failure{L"Invalid computer name",ERROR_INVALID_NAME,false};
