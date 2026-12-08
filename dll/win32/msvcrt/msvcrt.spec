@@ -481,6 +481,7 @@
 @ cdecl _fstat(long ptr)
 @ cdecl _fstat64(long ptr)
 @ cdecl _fstati64(long ptr)
+@ cdecl -version=0x600+ -ret64 _ftelli64(ptr)
 @ cdecl -arch=win32 _ftime(ptr) _ftime32
 @ cdecl -arch=win64 _ftime(ptr) _ftime64
 @ cdecl -version=0x600+ _ftime32(ptr)
