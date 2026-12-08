@@ -52,11 +52,17 @@ BEGIN
   MENUITEM "Enable selected device...",227
   MENUITEM "Disable selected device...",228
   MENUITEM "Uninstall selected device...",243
+  MENUITEM "Show &hidden devices",244
+  MENUITEM "Devices by &connection",245
   MENUITEM "Run selected task...",229
   MENUITEM "Stop selected task...",230
   MENUITEM "Edit registry policy...",231
   MENUITEM "Mount selected volume in folder...",232
   MENUITEM "Remove folder mount point...",233
+  MENUITEM "Create task from XML file...",250
+  MENUITEM "Delete selected task...",251
+  MENUITEM "Create task folder...",252
+  MENUITEM "Delete selected task folder...",253
   MENUITEM "Add counters...\tCtrl+N",235
   MENUITEM "Remove selected counter\tDel",236
   MENUITEM "Sample every 1 second",244
@@ -185,6 +191,7 @@ END
 #include <commctrl.h>
 #include "msconfig.rc"
 #include "devprops.rc"
+#include "svcprops.rc"
 #pragma code_page(65001)
 #include "../upstream/base/applications/msinfo32/resource.h"
 #include "../upstream/base/applications/msinfo32/lang/en-US.rc"
