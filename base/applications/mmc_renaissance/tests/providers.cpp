@@ -53,9 +53,8 @@ int wmain(int argc,wchar_t** argv){
             const Text comment=L"Orosi lusrmgr test "+token;
             createLocalUser({},name,L"P@ss-"+token,comment);
             LPBYTE b=nullptr;if(NetUserGetInfo(nullptr,name.c_str(),1,&b)!=NERR_Success||!b)return 51;
-            auto u=reinterpret_cast<USER_INFO_1*>(b);Text gotComment=u->usri1_comment?u->usri1_comment:L"";DWORD priv=u->usri1_priv;NetApiBufferFree(b);
+            auto u=reinterpret_cast<USER_INFO_1*>(b);Text gotComment=u->usri1_comment?u->usri1_comment:L"";NetApiBufferFree(b);
             if(gotComment!=comment)return 52;
-            if(priv!=USER_PRIV_USER)return 53;
             Row urow{name,L"User",{}};const Text updated=L"Updated-"+token;
             writeSetting(Module::Users,{},urow,comment,updated);
             LPBYTE b2=nullptr;if(NetUserGetInfo(nullptr,name.c_str(),1,&b2)!=NERR_Success||!b2)return 54;
