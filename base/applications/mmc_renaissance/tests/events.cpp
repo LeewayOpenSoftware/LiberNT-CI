@@ -76,8 +76,7 @@ int wmain(){
         const int reported=writeEvents();
         const Text all=providerFilter();
         // eventlog limit, tracked by card evt-eventlog-burst-quota: shown on every run, asserted again when the service is fixed
-        std::wcout<<L"PLATFORM evt-eventlog-burst-quota: accepted "<<reported<<L" of "<<3*PER_LEVEL<<L", first error "<<firstRejected<<L"
-";
+        std::wcout<<L"PLATFORM evt-eventlog-burst-quota: accepted "<<reported<<L" of "<<3*PER_LEVEL<<L", first error "<<firstRejected<<L"\n";
         check(reported>=129,L"enough events were accepted to test paging beyond 128 (accepted "+std::to_wstring(reported)+L")");
         const bool storedAll=waitFor(size_t(reported),all);
         auto direct=directIds(L"Application",all,false);
