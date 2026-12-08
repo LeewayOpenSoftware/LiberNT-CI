@@ -51,9 +51,10 @@ int writeEvents(){int written=0;
     HANDLE source=RegisterEventSourceW(nullptr,SOURCE);
     if(!source)throw Failure{L"Register the test event source",GetLastError(),false};
     const wchar_t* text[1]={L"Orosi Event Viewer host test"};
-    for(int i=0;i<PER_LEVEL;++i)for(WORD type:{EVENTLOG_ERROR_TYPE,EVENTLOG_WARNING_TYPE,EVENTLOG_INFORMATION_TYPE})
+    for(int i=0;i<PER_LEVEL;++i)for(WORD type:{EVENTLOG_ERROR_TYPE,EVENTLOG_WARNING_TYPE,EVENTLOG_INFORMATION_TYPE}){
         if(ReportEventW(source,type,0,0x40000000u+WORD(i),nullptr,1,0,text,nullptr))++written;else{if(!rejected)firstRejected=GetLastError();++rejected;}
-        Sleep(30);   // the eventlog write limiter (ELF_RATE_BURST 200, 50/s) is deliberate: pace below it
+        Sleep(30);   // one event per 30 ms: the eventlog write limiter (burst 200, 50/s sustained) is deliberate, stay below it
+    }
     DeregisterEventSource(source);return written;
 }
 
