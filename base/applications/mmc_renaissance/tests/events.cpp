@@ -32,8 +32,9 @@ std::set<ULONGLONG> directIds(const Text& path,const Text& xpath,bool file){
     for(;;){
         EVT_HANDLE e=nullptr;DWORD n=0;
         if(!EvtNext(q.p,1,&e,2000,0,&n)||n!=1)break;
-        EVT_VARIANT v[EvtSystemPropertyIdEND+4]{};DWORD used=0,count=0;
-        if(EvtRender(ctx.p,e,EvtRenderEventValues,sizeof(v),v,&used,&count)&&count>EvtSystemEventRecordId)ids.insert(v[EvtSystemEventRecordId].UInt64Val);
+        DWORD used=0,count=0;EvtRender(ctx.p,e,EvtRenderEventValues,0,nullptr,&used,&count);
+        std::vector<BYTE> buffer(used?used:1);auto v=reinterpret_cast<EVT_VARIANT*>(buffer.data());
+        if(used&&EvtRender(ctx.p,e,EvtRenderEventValues,used,v,&used,&count)&&count>EvtSystemEventRecordId)ids.insert(v[EvtSystemEventRecordId].UInt64Val);
         EvtClose(e);
     }
     return ids;
@@ -45,12 +46,13 @@ std::set<ULONGLONG> rowIds(const Rows& rows){
     return ids;
 }
 
+DWORD firstRejected=0;int rejected=0;
 int writeEvents(){int written=0;
     HANDLE source=RegisterEventSourceW(nullptr,SOURCE);
     if(!source)throw Failure{L"Register the test event source",GetLastError(),false};
     const wchar_t* text[1]={L"Orosi Event Viewer host test"};
     for(int i=0;i<PER_LEVEL;++i)for(WORD type:{EVENTLOG_ERROR_TYPE,EVENTLOG_WARNING_TYPE,EVENTLOG_INFORMATION_TYPE})
-        if(ReportEventW(source,type,0,0x40000000u+WORD(i),nullptr,1,0,text,nullptr))++written;
+        if(ReportEventW(source,type,0,0x40000000u+WORD(i),nullptr,1,0,text,nullptr))++written;else{if(!rejected)firstRejected=GetLastError();++rejected;}
     DeregisterEventSource(source);return written;
 }
 
@@ -73,7 +75,7 @@ int wmain(){
         const auto never=[]{return false;};
         const int reported=writeEvents();
         const Text all=providerFilter();
-        check(reported==3*PER_LEVEL,L"ReportEvent accepted all 300 events (accepted "+std::to_wstring(reported)+L")");
+        check(reported==3*PER_LEVEL,L"ReportEvent accepted all 300 events (accepted "+std::to_wstring(reported)+L", rejected "+std::to_wstring(rejected)+L", first error "+std::to_wstring(firstRejected)+L")");
         const bool storedAll=waitFor(size_t(reported),all);
         auto direct=directIds(L"Application",all,false);
         check(storedAll,L"the event log service stored every accepted event (stored "+std::to_wstring(direct.size())+L" of "+std::to_wstring(reported)+L"): a shortfall is an eventlog service loss, not a host defect");

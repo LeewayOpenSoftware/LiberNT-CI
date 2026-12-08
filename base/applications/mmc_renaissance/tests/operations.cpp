@@ -45,7 +45,7 @@ void cells(){
         catch(const Failure&){++bad;}}
     check(n&&!bad,L"Services Status/Startup Type/Log On As cells == SCM for "+std::to_wstring(n)+L" services"+(first.empty()?L"":L"; first mismatch "+first));
     t.channel=L"System";step(L"Event Viewer rows",[&]{auto ev=inspect(Module::Events,t,[]{return false;});size_t cmp=0,mism=0;
-        for(size_t i=0;i<ev.size()&&i<10;++i){auto& r=ev[i];if(r.cells.size()<5||r.identity.size()!=8){++mism;continue;}ULONGLONG id;memcpy(&id,r.identity.data(),8);
+        for(size_t i=0;i<ev.size()&&i<10;++i){auto& r=ev[i];if(r.cells.size()<5||r.identity.size()<8){++mism;continue;}ULONGLONG id;memcpy(&id,r.identity.data(),8);
             auto q=EvtQuery(nullptr,L"System",(L"*[System[EventRecordID="+std::to_wstring(id)+L"]]").c_str(),EvtQueryChannelPath);EVT_HANDLE e=nullptr;DWORD c=0;
             if(!q||!EvtNext(q,1,&e,3000,0,&c)){if(q)EvtClose(q);++mism;continue;}
             auto ctx=EvtCreateRenderContext(0,nullptr,EvtRenderContextSystem);DWORD bytes=0,props=0;EvtRender(ctx,e,EvtRenderEventValues,0,nullptr,&bytes,&props);std::vector<BYTE> b(bytes?bytes:1);
