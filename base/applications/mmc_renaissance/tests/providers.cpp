@@ -96,6 +96,49 @@ int wmain(int argc,wchar_t** argv){
             std::wcout<<L"secpol-right-ui independent readback ok: grant+revoke via writeSetting on "<<name<<std::endl;
             CoUninitialize();return 0;
         }
+        if(argc==4&&Text(argv[1])==L"disposable-user-pw"){
+            // lusrmgr set-password, proven by an INDEPENDENT LogonUserW: the new password authenticates, the old does not.
+            Text name=argv[2],token=argv[3];
+            if(token.size()!=32||token.find_first_not_of(L"0123456789abcdef")!=Text::npos||name!=L"OrosiTest"+token.substr(0,10))return 70;
+            const Text pw1=L"Old-"+token,pw2=L"New-"+token;
+            createLocalUser({},name,pw1,L"Orosi pw test "+token);
+            setLocalUserPassword({},name,pw2);
+            HANDLE tok=nullptr;
+            BOOL okNew=LogonUserW(name.c_str(),L".",pw2.c_str(),LOGON32_LOGON_NETWORK,LOGON32_PROVIDER_DEFAULT,&tok);
+            if(tok){CloseHandle(tok);tok=nullptr;}
+            BOOL okOld=LogonUserW(name.c_str(),L".",pw1.c_str(),LOGON32_LOGON_NETWORK,LOGON32_PROVIDER_DEFAULT,&tok);
+            DWORD oldErr=okOld?0:GetLastError();
+            if(tok){CloseHandle(tok);tok=nullptr;}
+            deleteLocalUser({},name);
+            if(!okNew)return 71;
+            if(okOld)return 72;
+            if(oldErr!=ERROR_LOGON_FAILURE)return 73;
+            std::wcout<<L"disposable-user-pw independent readback ok: new logs on, old fails ("<<oldErr<<L") "<<name<<std::endl;
+            CoUninitialize();return 0;
+        }
+        if(argc==4&&Text(argv[1])==L"disposable-group-member"){
+            // lusrmgr group membership add/remove through the console's shared path, proven by an INDEPENDENT NetLocalGroupGetMembers.
+            Text name=argv[2],token=argv[3];
+            if(token.size()!=32||token.find_first_not_of(L"0123456789abcdef")!=Text::npos||name!=L"OrosiTest"+token.substr(0,10))return 80;
+            const Text grp=L"OrosiGrp"+token.substr(0,8);
+            createLocalGroup({},grp,L"Orosi grp test "+token);
+            createLocalUser({},name,L"P@ss-"+token,L"Orosi member test "+token);
+            setLocalGroupMember({},grp,name,true);
+            auto memberPresent=[&]()->int{ LOCALGROUP_MEMBERS_INFO_3* buf=nullptr;DWORD read=0,total=0;
+                NET_API_STATUS s=NetLocalGroupGetMembers(nullptr,grp.c_str(),3,reinterpret_cast<LPBYTE*>(&buf),MAX_PREFERRED_LENGTH,&read,&total,nullptr);
+                if(s!=NERR_Success||!buf)return -1;int found=0;
+                for(DWORD i=0;i<read;++i){Text dn=buf[i].lgrmi3_domainandname?buf[i].lgrmi3_domainandname:L"";
+                    if(dn==name||(dn.size()>name.size()&&dn.compare(dn.size()-name.size()-1,name.size()+1,L"\\"+name)==0))found=1;}
+                NetApiBufferFree(buf);return found; };
+            int afterAdd=memberPresent();
+            setLocalGroupMember({},grp,name,false);
+            int afterRemove=memberPresent();
+            deleteLocalUser({},name);deleteLocalGroup({},grp);
+            if(afterAdd!=1)return 81;
+            if(afterRemove!=0)return 82;
+            std::wcout<<L"disposable-group-member independent readback ok: add/remove via NetLocalGroupGetMembers "<<name<<L" in "<<grp<<std::endl;
+            CoUninitialize();return 0;
+        }
         if(argc!=1&&!(argc==2&&(Text(argv[1])==L"loopback"||Text(argv[1])==L"secpol-read")))return 23;
         if(argc==2&&Text(argv[1])==L"loopback"){
             wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};DWORD length=DWORD(std::size(name));wincheck(GetComputerNameW(name,&length)!=0,L"Local computer name");Target target{name,false};

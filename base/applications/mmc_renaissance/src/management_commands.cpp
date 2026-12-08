@@ -43,13 +43,28 @@ void setLocalUserPassword(const Target& t,const Text& name,const Text& password)
     USER_INFO_1003 info{const_cast<LPWSTR>(password.c_str())};DWORD param=0;
     checkNet(NetUserSetInfo(server,name.c_str(),1003,reinterpret_cast<LPBYTE>(&info),&param),L"Set local user password");
 }
+void createLocalGroup(const Target& t,const Text& name,const Text& comment){
+    Text machine=L"\\\\"+t.machine;LPWSTR server=t.machine.empty()?nullptr:machine.data();
+    LOCALGROUP_INFO_1 info{const_cast<LPWSTR>(name.c_str()),const_cast<LPWSTR>(comment.c_str())};DWORD param=0;
+    checkNet(NetLocalGroupAdd(server,1,reinterpret_cast<BYTE*>(&info),&param),L"Create local group");
+}
+void deleteLocalGroup(const Target& t,const Text& name){
+    Text machine=L"\\\\"+t.machine;LPWSTR server=t.machine.empty()?nullptr:machine.data();
+    checkNet(NetLocalGroupDel(server,name.c_str()),L"Delete local group");
+}
+void setLocalGroupMember(const Target& t,const Text& group,const Text& account,bool add){
+    Text machine=L"\\\\"+t.machine;LPWSTR server=t.machine.empty()?nullptr:machine.data();
+    LOCALGROUP_MEMBERS_INFO_3 member{const_cast<LPWSTR>(account.c_str())};
+    checkNet(add?NetLocalGroupAddMembers(server,group.c_str(),3,reinterpret_cast<BYTE*>(&member),1):
+        NetLocalGroupDelMembers(server,group.c_str(),3,reinterpret_cast<BYTE*>(&member),1),L"Update group membership");
+}
 void manageObject(HWND h,int id,const Target& target,const Row* chosen){
     Text machine=L"\\\\"+target.machine;auto server=target.machine.empty()?nullptr:machine.data();
     if(id==CreateGroup||id==CreateShare){
         bool group=id==CreateGroup;Fields fields{group?L"Create local group":L"Create share",group?L"Group name":L"Share name",group?L"Comment":L"Existing absolute folder path on the selected computer",{},{}};
         if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
         DWORD parameter=0;
-        if(group){if(!confirm(h,target,L"Create group "+fields.first+L"?"))return;LOCALGROUP_INFO_1 info{fields.first.data(),fields.second.data()};checkNet(NetLocalGroupAdd(server,1,reinterpret_cast<BYTE*>(&info),&parameter),L"Create group");}
+        if(group){if(!confirm(h,target,L"Create group "+fields.first+L"?"))return;createLocalGroup(target,fields.first,fields.second);}
         else{if(fields.second.empty())throw Failure{L"Folder path required",ERROR_INVALID_NAME,false};
             if(!confirm(h,target,L"Share "+fields.second+L" as "+fields.first+L" using default share permissions?"))return;
             SHARE_INFO_2 info{};info.shi2_netname=fields.first.data();info.shi2_type=STYPE_DISKTREE;info.shi2_path=fields.second.data();info.shi2_max_uses=DWORD(-1);
@@ -74,8 +89,7 @@ void manageObject(HWND h,int id,const Target& target,const Row* chosen){
         Fields fields{id==AddMember?L"Add group member":L"Remove group member",L"Account (domain\\name)",{},{},{}};
         if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
         if(!confirm(h,target,(id==AddMember?L"Add ":L"Remove ")+fields.first+(id==AddMember?L" to ":L" from ")+row.name+L"?"))return;
-        LOCALGROUP_MEMBERS_INFO_3 member{fields.first.data()};checkNet(id==AddMember?NetLocalGroupAddMembers(server,row.name.c_str(),3,reinterpret_cast<BYTE*>(&member),1):
-            NetLocalGroupDelMembers(server,row.name.c_str(),3,reinterpret_cast<BYTE*>(&member),1),L"Update group membership");return;
+        setLocalGroupMember(target,row.name,fields.first,id==AddMember);return;
     }
     if(id==RunTask||id==EndTask){if(confirm(h,target,(id==RunTask?L"Run scheduled task ":L"Stop scheduled task ")+row.name+L"?"))controlTask(target,row.name,id==RunTask);return;}
     if(id==EnableDevice||id==DisableDevice){

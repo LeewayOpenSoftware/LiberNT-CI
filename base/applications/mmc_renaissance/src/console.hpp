@@ -50,6 +50,9 @@ void applyUserRightHolders(const Target&,const Text& right,const Text& desired);
 void createLocalUser(const Target&,const Text& name,const Text& password,const Text& comment); // lusrmgr new user
 void deleteLocalUser(const Target&,const Text& name); // lusrmgr delete user
 void setLocalUserPassword(const Target&,const Text& name,const Text& password); // lusrmgr set password
+void createLocalGroup(const Target&,const Text& name,const Text& comment); // lusrmgr new group
+void deleteLocalGroup(const Target&,const Text& name); // lusrmgr delete group
+void setLocalGroupMember(const Target&,const Text& group,const Text& account,bool add); // lusrmgr add/remove member
 Text taskDefinition(const Target&,const Text&);
 Text itemDetails(Module,const Target&,const Row&);
 Text eventDetails(const Target&,const Row&);
