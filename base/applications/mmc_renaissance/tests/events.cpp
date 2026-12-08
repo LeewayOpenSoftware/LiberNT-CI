@@ -53,6 +53,7 @@ int writeEvents(){int written=0;
     const wchar_t* text[1]={L"Orosi Event Viewer host test"};
     for(int i=0;i<PER_LEVEL;++i)for(WORD type:{EVENTLOG_ERROR_TYPE,EVENTLOG_WARNING_TYPE,EVENTLOG_INFORMATION_TYPE})
         if(ReportEventW(source,type,0,0x40000000u+WORD(i),nullptr,1,0,text,nullptr))++written;else{if(!rejected)firstRejected=GetLastError();++rejected;}
+        Sleep(30);   // the eventlog write limiter (ELF_RATE_BURST 200, 50/s) is deliberate: pace below it
     DeregisterEventSource(source);return written;
 }
 
@@ -75,9 +76,9 @@ int wmain(){
         const auto never=[]{return false;};
         const int reported=writeEvents();
         const Text all=providerFilter();
-        // eventlog limit, tracked by card evt-eventlog-burst-quota: shown on every run, asserted again when the service is fixed
+        // the eventlog rate limiter drops bursts on purpose (denial-of-service guard); paced writes must all be accepted
         std::wcout<<L"PLATFORM evt-eventlog-burst-quota: accepted "<<reported<<L" of "<<3*PER_LEVEL<<L", first error "<<firstRejected<<L"\n";
-        check(reported>=129,L"enough events were accepted to test paging beyond 128 (accepted "+std::to_wstring(reported)+L")");
+        check(reported==3*PER_LEVEL,L"ReportEvent accepted all "+std::to_wstring(3*PER_LEVEL)+L" paced events (accepted "+std::to_wstring(reported)+L", first error "+std::to_wstring(firstRejected)+L")");
         const bool storedAll=waitFor(size_t(reported),all);
         auto direct=directIds(L"Application",all,false);
         check(storedAll,L"the event log service stored every accepted event (stored "+std::to_wstring(direct.size())+L" of "+std::to_wstring(reported)+L"): a shortfall is an eventlog service loss, not a host defect");
