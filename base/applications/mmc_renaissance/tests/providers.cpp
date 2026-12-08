@@ -124,18 +124,18 @@ int wmain(int argc,wchar_t** argv){
             createLocalGroup({},grp,L"Orosi grp test "+token);
             createLocalUser({},name,L"P@ss-"+token,L"Orosi member test "+token);
             setLocalGroupMember({},grp,name,true);
-            auto memberPresent=[&]()->int{ LOCALGROUP_MEMBERS_INFO_3* buf=nullptr;DWORD read=0,total=0;
-                NET_API_STATUS s=NetLocalGroupGetMembers(nullptr,grp.c_str(),3,reinterpret_cast<LPBYTE*>(&buf),MAX_PREFERRED_LENGTH,&read,&total,nullptr);
-                if(s!=NERR_Success||!buf)return -1;int found=0;
-                for(DWORD i=0;i<read;++i){Text dn=buf[i].lgrmi3_domainandname?buf[i].lgrmi3_domainandname:L"";
-                    if(dn==name||(dn.size()>name.size()&&dn.compare(dn.size()-name.size()-1,name.size()+1,L"\\"+name)==0))found=1;}
-                NetApiBufferFree(buf);return found; };
-            int afterAdd=memberPresent();
-            setLocalGroupMember({},grp,name,false);
-            int afterRemove=memberPresent();
+            // return the exact domain\name the group stores for our member (empty if absent)
+            auto findMember=[&]()->Text{ LOCALGROUP_MEMBERS_INFO_3* buf=nullptr;DWORD read=0,total=0;
+                if(NetLocalGroupGetMembers(nullptr,grp.c_str(),3,reinterpret_cast<LPBYTE*>(&buf),MAX_PREFERRED_LENGTH,&read,&total,nullptr)!=NERR_Success||!buf)return L"";
+                Text hit;for(DWORD i=0;i<read;++i){Text dn=buf[i].lgrmi3_domainandname?buf[i].lgrmi3_domainandname:L"";
+                    if(dn==name||(dn.size()>name.size()&&dn.compare(dn.size()-name.size()-1,name.size()+1,L"\\"+name)==0))hit=dn;}
+                NetApiBufferFree(buf);return hit; };
+            Text stored=findMember();
+            if(!stored.empty())setLocalGroupMember({},grp,stored,false); // remove by the stored domain\name (as the console does)
+            Text afterRemove=findMember();
             deleteLocalUser({},name);deleteLocalGroup({},grp);
-            if(afterAdd!=1)return 81;
-            if(afterRemove!=0)return 82;
+            if(stored.empty())return 81;
+            if(!afterRemove.empty())return 82;
             std::wcout<<L"disposable-group-member independent readback ok: add/remove via NetLocalGroupGetMembers "<<name<<L" in "<<grp<<std::endl;
             CoUninitialize();return 0;
         }

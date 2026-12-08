@@ -60,6 +60,12 @@ void setLocalGroupMember(const Target& t,const Text& group,const Text& account,b
 }
 void manageObject(HWND h,int id,const Target& target,const Row* chosen){
     Text machine=L"\\\\"+target.machine;auto server=target.machine.empty()?nullptr:machine.data();
+    if(id==CreateUser){
+        Fields fields{L"New local user",L"User name",L"Password",{},{}};
+        if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
+        if(!confirm(h,target,L"Create local user "+fields.first+L"?"))return;
+        createLocalUser(target,fields.first,fields.second,L"");return;
+    }
     if(id==CreateGroup||id==CreateShare){
         bool group=id==CreateGroup;Fields fields{group?L"Create local group":L"Create share",group?L"Group name":L"Share name",group?L"Comment":L"Existing absolute folder path on the selected computer",{},{}};
         if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
@@ -71,6 +77,14 @@ void manageObject(HWND h,int id,const Target& target,const Row* chosen){
             checkNet(NetShareAdd(server,2,reinterpret_cast<BYTE*>(&info),&parameter),L"Create share");}return;
     }
     if(!chosen)throw Failure{L"Select an object",ERROR_INVALID_PARAMETER,false};Row row=*chosen;
+    if(id==DeleteUser||id==SetPassword){
+        if(row.type!=L"User")throw Failure{L"Select a local user",ERROR_INVALID_PARAMETER,false};
+        if(id==DeleteUser){if(!confirm(h,target,L"Delete local user "+row.name+L"?"))return;deleteLocalUser(target,row.name);return;}
+        Fields fields{L"Set password for "+row.name,L"New password",{},{},{}};
+        if(DialogBoxParamW(nullptr,MAKEINTRESOURCEW(8),h,fieldsProc,reinterpret_cast<LPARAM>(&fields))!=IDOK)return;
+        if(!confirm(h,target,L"Set a new password for "+row.name+L"?"))return;
+        setLocalUserPassword(target,row.name,fields.first);return;
+    }
     if(id==MountFolder||id==UnmountFolder){
         if(!target.machine.empty()||row.type!=L"Volume")throw Failure{L"Select a local volume",ERROR_INVALID_PARAMETER,false};
         Fields fields{id==MountFolder?L"Mount volume in folder":L"Remove folder mount point",L"Existing absolute local folder path",{},{},{}};
