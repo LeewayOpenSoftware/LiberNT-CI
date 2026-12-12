@@ -82,6 +82,7 @@ private:
     int m_focus;    /* index of the link that has the keyboard focus, -1 none */
     SYSHIT m_hits[SYS_MAX_HITS];
     int m_hitCount;
+    BOOL m_dark;    /* dark palette (AppsUseLightTheme == 0 and no high contrast) */
 
     WCHAR m_edition[128], m_version[128], m_cpu[160], m_mem[64], m_systype[96], m_touch[128];
     WCHAR m_compName[MAX_COMPUTERNAME_LENGTH + 2], m_fullName[256], m_desc[256], m_group[256];
@@ -224,6 +225,26 @@ private:
         TextOutW(hdc, x, y, t, lstrlenW(t));
     }
 
+    /* Light and dark palettes; high contrast keeps the scheme's system colors */
+    VOID UpdatePalette()
+    {
+        HIGHCONTRASTW hc = { sizeof(hc) };
+        DWORD value = 1, cb = sizeof(value);
+
+        m_dark = FALSE;
+        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON))
+            return;
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &value, &cb);
+        m_dark = (value == 0);
+    }
+    COLORREF ColBack() { return m_dark ? RGB(32, 32, 32) : GetSysColor(COLOR_WINDOW); }
+    COLORREF ColText() { return m_dark ? RGB(255, 255, 255) : GetSysColor(COLOR_WINDOWTEXT); }
+    COLORREF ColLink() { return m_dark ? RGB(102, 178, 255) : GetSysColor(COLOR_HOTLIGHT); }
+    COLORREF ColHot() { return m_dark ? RGB(153, 204, 255) : GetSysColor(COLOR_HIGHLIGHT); }
+    COLORREF ColGray() { return m_dark ? RGB(150, 150, 150) : GetSysColor(COLOR_GRAYTEXT); }
+    COLORREF ColLine() { return m_dark ? RGB(90, 90, 90) : GetSysColor(COLOR_BTNSHADOW); }
+
     /* A link at (x, y); returns the width. withShield draws the shield icon first. */
     int Link(HDC hdc, PCWSTR t, int x, int y, SYSACT act, BOOL enabled, BOOL withShield)
     {
@@ -235,13 +256,13 @@ private:
         }
         SelectObject(hdc, enabled ? m_fontLink : m_fontText);
         int tw = TextW(hdc, t);
-        COLORREF c = !enabled ? GetSysColor(COLOR_GRAYTEXT)
-                              : (m_hitCount == m_hot ? GetSysColor(COLOR_HIGHLIGHT) : GetSysColor(COLOR_HOTLIGHT));
+        COLORREF c = !enabled ? ColGray()
+                              : (m_hitCount == m_hot ? ColHot() : ColLink());
         Text(hdc, t, x + w, y, c);
         if (m_hitCount == m_focus && GetFocus() == m_hWnd)
         {
             RECT rf = { x - 2, y - 2, x + w + tw + 2, y + ico + 2 };
-            SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+            SetTextColor(hdc, ColText());
             DrawFocusRect(hdc, &rf);
         }
         if (m_hitCount < SYS_MAX_HITS)
@@ -258,9 +279,9 @@ private:
     {
         SelectObject(hdc, m_fontSection);
         int tw = TextW(hdc, title);
-        Text(hdc, title, x, y, GetSysColor(COLOR_WINDOWTEXT));
+        Text(hdc, title, x, y, ColText());
         int ry = y + S(9);
-        HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_BTNSHADOW));
+        HPEN pen = CreatePen(PS_SOLID, 1, ColLine());
         HGDIOBJ old = SelectObject(hdc, pen);
         MoveToEx(hdc, x + tw + S(6), ry, NULL);
         LineTo(hdc, right, ry);
@@ -272,8 +293,8 @@ private:
     VOID Row(HDC hdc, PCWSTR label, PCWSTR value, int x, int xv, int &y)
     {
         SelectObject(hdc, m_fontText);
-        Text(hdc, label, x, y, GetSysColor(COLOR_WINDOWTEXT));
-        Text(hdc, value, xv, y, GetSysColor(COLOR_WINDOWTEXT));
+        Text(hdc, label, x, y, ColText());
+        Text(hdc, value, xv, y, ColText());
         y += S(22);
     }
 
@@ -285,7 +306,10 @@ private:
         const int right = prc->right - S(28);
         int y = S(24);
 
-        FillRect(hdc, prc, (HBRUSH)(UINT_PTR)(COLOR_WINDOW + 1));
+        UpdatePalette();
+        HBRUSH back = CreateSolidBrush(ColBack());
+        FillRect(hdc, prc, back);
+        DeleteObject(back);
         SetBkMode(hdc, TRANSPARENT);
         m_hitCount = 0;
 
@@ -301,14 +325,14 @@ private:
              SYSACT_ADVANCED, TRUE, TRUE);
         int seeY = prc->bottom - S(64);
         SelectObject(hdc, m_fontText);
-        Text(hdc, SysText(L"See also", L"Vea tambi\x00E9n"), S(14), seeY, GetSysColor(COLOR_WINDOWTEXT));
+        Text(hdc, SysText(L"See also", L"Vea tambi\x00E9n"), S(14), seeY, ColText());
         Link(hdc, SysText(L"Security and Maintenance", L"Seguridad y mantenimiento"), S(14), seeY + S(24),
              SYSACT_SECURITY, TRUE, FALSE);
 
         /* title */
         SelectObject(hdc, m_fontTitle);
         Text(hdc, SysText(L"View basic information about your computer", L"Ver informaci\x00F3n b\x00E1sica del equipo"),
-             x0, y, GetSysColor(COLOR_HOTLIGHT));
+             x0, y, ColLink());
         y += S(46);
 
         /* edition + wordmark */
@@ -428,6 +452,11 @@ private:
     LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL &)
     {
         InvalidateRect(NULL, TRUE);
+        return 0;
+    }
+    LRESULT OnSettingChange(UINT, WPARAM, LPARAM, BOOL &)
+    {
+        Invalidate(FALSE);
         return 0;
     }
     LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL &) { return 1; }
@@ -550,6 +579,8 @@ private:
     MESSAGE_HANDLER(WM_SIZE, OnSize)
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
     MESSAGE_HANDLER(WM_PAINT, OnPaint)
+    MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
+    MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
     MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
     MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
