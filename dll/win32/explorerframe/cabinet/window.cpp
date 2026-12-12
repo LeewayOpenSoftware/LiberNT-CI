@@ -3870,6 +3870,27 @@ CCabinetWindow::OnNotify(NMHDR *header)
                 return CabinetToolbarCustomDraw(draw, header->hwndFrom == m_NavBar ? palette.Band : palette.Command);
             }
             break;
+        case TTN_GETDISPINFOW:
+        {
+            /* Buttons that show their text get no automatic tooltip from the toolbar; give them the label */
+            NMTTDISPINFOW *tip = (NMTTDISPINFOW *)header;
+            UINT text = 0;
+
+            if (header->idFrom == IDC_COMMAND(CabinetCommand::NewItem))
+                text = IDS_CAB_NEW;
+            else if (header->idFrom == IDC_COMMAND(CabinetCommand::Sort))
+                text = IDS_CAB_SORT;
+            else if (header->idFrom == IDC_COMMAND(CabinetCommand::View))
+                text = IDS_CAB_VIEW;
+            else if (header->idFrom == IDC_COMMAND(CabinetCommand::Details))
+                text = IDS_CAB_DETAILS;
+            if (text)
+            {
+                LoadText(text, tip->szText, _countof(tip->szText));
+                tip->lpszText = tip->szText;
+            }
+            return 0;
+        }
         case TBN_DROPDOWN:
         {
             NMTOOLBARW *toolbar = (NMTOOLBARW *)header;
