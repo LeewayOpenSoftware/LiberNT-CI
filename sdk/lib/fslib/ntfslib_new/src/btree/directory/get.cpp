@@ -51,9 +51,9 @@ AddKeyToBothDirInfo(_In_     PBTreeKey Key,
     if (Info.FileAttributes == 0)
         Info.FileAttributes = FILE_PERM_NORMAL;
 
-    if (ShortNameKey)
+    /* NameLength comes from the disk: a short name longer than ShortName holds is corruption, not a short name */
+    if (ShortNameKey && (ShortNameData = GetFileName(ShortNameKey))->NameLength <= MAX_SHORTNAME_LENGTH)
     {
-        ShortNameData = GetFileName(ShortNameKey);
         Info.ShortNameLength = (UCHAR)GetWStrLength(ShortNameData->NameLength);
         RtlCopyMemory(Info.ShortName,
                       ShortNameData->Name,
