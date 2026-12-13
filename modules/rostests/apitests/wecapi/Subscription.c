@@ -28,10 +28,10 @@ static void check_string(EC_HANDLE sub, EC_SUBSCRIPTION_PROPERTY_ID id, LPCWSTR 
     BYTE buffer[1024];
     DWORD used = 0;
     EC_VARIANT *v = (EC_VARIANT *)buffer;
-    BOOL ok = EcGetSubscriptionProperty(sub, id, 0, sizeof(buffer), v, &used);
+    BOOL got = EcGetSubscriptionProperty(sub, id, 0, sizeof(buffer), v, &used);
 
-    ok(ok, "property %d: %lu\n", id, GetLastError());
-    if (ok)
+    ok(got, "property %d: %lu\n", id, GetLastError());
+    if (got)
     {
         ok(v->Type == EcVarTypeString, "property %d type %lu\n", id, v->Type);
         ok(!lstrcmpW(v->StringVal, expected), "property %d is %S\n", id, v->StringVal);
