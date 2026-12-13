@@ -2545,6 +2545,17 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Seclogon","ObjectName",0x00000000,"Local
 HKLM,"SYSTEM\CurrentControlSet\Services\Seclogon","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\Seclogon","Type",0x00010001,0x00000020
 
+; Windows Event Collector service (wecsvc) - run-time status of the event subscriptions
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","Description",0x00000000,"Keeps the run-time status of the event subscriptions created with wecapi."
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","DisplayName",0x00000000,"Windows Event Collector"
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","ImagePath",0x00020000,"%SystemRoot%\system32\svchost.exe -k netsvcs"
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\wecsvc.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\Wecsvc\Parameters","ServiceMain",0x00000000,"SvcEntry_Wecsvc"
+
 ; Group Policy Client service (gpsvc) - applies the local GPO Registry.pol at refresh
 HKLM,"SYSTEM\CurrentControlSet\Services\gpsvc","DisplayName",0x00000000,"Group Policy Client"
 HKLM,"SYSTEM\CurrentControlSet\Services\gpsvc","ErrorControl",0x00010001,0x00000001
