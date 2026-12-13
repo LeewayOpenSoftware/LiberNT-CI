@@ -56,6 +56,8 @@ Text folderMountPath(const Text&);
 void manageObject(HWND,int,const Target&,const Row*);
 void controlTask(const Target&,const Text&,bool);
 void registerTask(const Target&,const Text& path,const Text& xml,bool replace);
+// Object picker (objsel) on this computer: one user, or a user or group; domain and name of the pick.
+bool pickAccount(HWND owner,bool groups,Text& domain,Text& name);
 void registerTaskAs(const Target&,const Text& path,const Text& xml,bool replace,const Text& user,const Text& password,int logonType); // Create Task / Properties OK
 bool showTaskDialog(HWND owner,const Target&,const Text& path,bool create); // task_dialog.cpp: true when the task was saved
 void exportTask(HWND owner,const Target&,const Text& path); // Export: the definition as a UTF-16 XML file

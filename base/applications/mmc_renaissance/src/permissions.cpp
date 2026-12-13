@@ -1,4 +1,5 @@
 #include "console.hpp"
+#include <objsel.h>
 #include <sddl.h>
 #include <aclapi.h>
 #include <lm.h>
@@ -99,4 +100,24 @@ Text permissions(Module mode,const Target& t,const Text& name){
     }
     throw Failure{L"This provider does not expose a security descriptor",ERROR_NOT_SUPPORTED,false};
 }
+bool pickAccount(HWND owner,bool groups,Text& domain,Text& name){
+    IDsObjectPicker* picker=nullptr;
+    if(FAILED(CoCreateInstance(CLSID_DsObjectPicker,nullptr,CLSCTX_INPROC_SERVER,IID_IDsObjectPicker,reinterpret_cast<void**>(&picker))))return false;
+    DSOP_SCOPE_INIT_INFO scope{};scope.cbSize=sizeof(scope);scope.flType=DSOP_SCOPE_TYPE_TARGET_COMPUTER;scope.flScope=DSOP_SCOPE_FLAG_STARTING_SCOPE|DSOP_SCOPE_FLAG_WANT_SID_PATH;
+    scope.FilterFlags.Uplevel.flBothModes=DSOP_FILTER_USERS|DSOP_FILTER_WELL_KNOWN_PRINCIPALS|(groups?DSOP_FILTER_BUILTIN_GROUPS:0);
+    scope.FilterFlags.flDownlevel=DSOP_DOWNLEVEL_FILTER_USERS|DSOP_DOWNLEVEL_FILTER_LOCAL_SERVICE|DSOP_DOWNLEVEL_FILTER_NETWORK_SERVICE|(groups?DSOP_DOWNLEVEL_FILTER_LOCAL_GROUPS|DSOP_DOWNLEVEL_FILTER_SYSTEM:0);
+    DSOP_INIT_INFO init{};init.cbSize=sizeof(init);init.cDsScopeInfos=1;init.aDsScopeInfos=&scope;
+    IDataObject* data=nullptr;bool ok=false;
+    if(SUCCEEDED(picker->Initialize(&init))&&picker->InvokeDialog(owner,&data)==S_OK&&data){
+        FORMATETC f{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_DSOP_DS_SELECTION_LIST)),nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};STGMEDIUM m{};
+        if(SUCCEEDED(data->GetData(&f,&m))){
+            if(auto list=static_cast<DS_SELECTION_LIST*>(GlobalLock(m.hGlobal))){
+                if(list->cItems){const DS_SELECTION& one=list->aDsSelection[0];const wchar_t* path=one.pwzADsPath?one.pwzADsPath:L"";PSID sid=nullptr;
+                    domain.clear();name=one.pwzName?one.pwzName:L"";ok=!name.empty();
+                    if(!_wcsnicmp(path,L"WinNT://S-",10)&&ConvertStringSidToSidW(path+8,&sid)){wchar_t n[256],d[256];DWORD nn=256,dn=256;SID_NAME_USE use;
+                        if(LookupAccountSidW(nullptr,sid,n,&nn,d,&dn,&use)){name=n;domain=d;ok=true;}LocalFree(sid);}}
+                GlobalUnlock(m.hGlobal);}
+            ReleaseStgMedium(&m);}
+        data->Release();}
+    picker->Release();return ok;}
 }

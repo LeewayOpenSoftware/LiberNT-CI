@@ -61,16 +61,6 @@ bool isServiceAccount(const Text& u){for(auto x:{L"SYSTEM",L"NT AUTHORITY\\SYSTE
 Text currentUser(){wchar_t name[256]{},domain[256]{};DWORD n=256,dn=256;SID_NAME_USE use;BYTE sid[SECURITY_MAX_SID_SIZE];DWORD sn=sizeof(sid);HANDLE tok=nullptr;
     if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&tok)){BYTE buf[256];DWORD got=0;if(GetTokenInformation(tok,TokenUser,buf,sizeof(buf),&got)&&LookupAccountSidW(nullptr,reinterpret_cast<TOKEN_USER*>(buf)->User.Sid,name,&n,domain,&dn,&use)){CloseHandle(tok);return Text(domain)+L"\\"+name;}CloseHandle(tok);}
     (void)sid;(void)sn;return {};}
-INT_PTR CALLBACK selectAccountProc(HWND x,UINT m2,WPARAM w2,LPARAM l2){
-            if(m2==WM_INITDIALOG){SetWindowLongPtrW(x,DWLP_USER,l2);HWND list=GetDlgItem(x,5701);for(auto a:{L"SYSTEM",L"LOCAL SERVICE",L"NETWORK SERVICE"})SendMessageW(list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(a));
-                LPBYTE buf=nullptr;DWORD read=0,total=0,resume=0;wchar_t host[MAX_COMPUTERNAME_LENGTH+1]{};DWORD hn=MAX_COMPUTERNAME_LENGTH+1;GetComputerNameW(host,&hn);
-                if(NetUserEnum(nullptr,0,FILTER_NORMAL_ACCOUNT,&buf,MAX_PREFERRED_LENGTH,&read,&total,&resume)==NERR_Success&&buf){auto u=reinterpret_cast<USER_INFO_0*>(buf);
-                    for(DWORD i=0;i<read;++i){Text n=Text(host)+L"\\"+u[i].usri0_name;SendMessageW(list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(n.c_str()));}NetApiBufferFree(buf);}
-                SendMessageW(list,LB_SETCURSEL,0,0);return TRUE;}
-            if(m2==WM_COMMAND&&(LOWORD(w2)==IDOK||(LOWORD(w2)==5701&&HIWORD(w2)==LBN_DBLCLK))){HWND list=GetDlgItem(x,5701);int i=int(SendMessageW(list,LB_GETCURSEL,0,0));
-                if(i>=0){auto out=reinterpret_cast<Text*>(GetWindowLongPtrW(x,DWLP_USER));int n=int(SendMessageW(list,LB_GETTEXTLEN,i,0));out->assign(size_t(n)+1,L'\0');
-                    SendMessageW(list,LB_GETTEXT,i,reinterpret_cast<LPARAM>(out->data()));out->resize(size_t(n));}EndDialog(x,i>=0);return TRUE;}
-            if(m2==WM_COMMAND&&LOWORD(w2)==IDCANCEL){EndDialog(x,0);return TRUE;}return FALSE;}
 struct Ask{Text user,password;};
 INT_PTR CALLBACK passwordProc(HWND x,UINT m2,WPARAM w2,LPARAM l2){
                 if(m2==WM_INITDIALOG){SetWindowLongPtrW(x,DWLP_USER,l2);SetDlgItemTextW(x,5801,reinterpret_cast<Ask*>(l2)->user.c_str());return TRUE;}
@@ -88,8 +78,8 @@ INT_PTR CALLBACK generalPage(HWND h,UINT msg,WPARAM w,LPARAM l){
         SendDlgItemMessageW(h,5012,CB_SETCURSEL,d.compat,0);EnableWindow(GetDlgItem(h,5009),background&&!isServiceAccount(d.m.userId));
         enable(h,{5007,5008},!isServiceAccount(d.m.userId));return TRUE;}
     if(msg==WM_COMMAND&&(LOWORD(w)==5007||LOWORD(w)==5008)){EnableWindow(GetDlgItem(h,5009),checked(h,5008));return TRUE;}
-    if(msg==WM_COMMAND&&LOWORD(w)==5006){Text picked;
-        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(57),h,selectAccountProc,reinterpret_cast<LPARAM>(&picked))>0){
+    if(msg==WM_COMMAND&&LOWORD(w)==5006){Text domain,name;
+        if(pickAccount(h,true,domain,name)){Text picked=domain.empty()||!_wcsicmp(domain.c_str(),L"NT AUTHORITY")||!_wcsicmp(domain.c_str(),L"BUILTIN")?name:domain+L"\\"+name;
             SetDlgItemTextW(h,5005,picked.c_str());bool svc=isServiceAccount(picked);if(svc)CheckRadioButton(h,5007,5008,5008);enable(h,{5007,5008},!svc);EnableWindow(GetDlgItem(h,5009),!svc&&checked(h,5008));}
         return TRUE;}
     if(msg==WM_NOTIFY&&reinterpret_cast<NMHDR*>(l)->code==PSN_KILLACTIVE){if(dlg(h)->creating&&itemText(h,5001).find_first_not_of(L" ")==Text::npos){

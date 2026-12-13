@@ -99,20 +99,6 @@ void grantServiceLogon(HWND h,const Text& account,const Text& machine){
         else{Text text=L"The account "+account+L" has been granted the Log On As A Service right.";MessageBoxW(h,text.c_str(),L"Services",MB_ICONINFORMATION);}}
     LsaClose(policy);
 }
-// Object picker (objsel.dll) has no dialog on Orosi yet: pick from the local users and the built-in service accounts.
-INT_PTR CALLBACK selectUserProc(HWND h,UINT m,WPARAM w,LPARAM l){
-    if(m==WM_INITDIALOG){SetWindowLongPtrW(h,DWLP_USER,l);HWND list=GetDlgItem(h,4601);
-        for(auto x:{L"NT AUTHORITY\\LocalService",L"NT AUTHORITY\\NetworkService"})SendMessageW(list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(x));
-        LPBYTE buf=nullptr;DWORD read=0,total=0,resume=0;
-        if(NetUserEnum(nullptr,0,FILTER_NORMAL_ACCOUNT,&buf,MAX_PREFERRED_LENGTH,&read,&total,&resume)==NERR_Success&&buf){auto u=reinterpret_cast<USER_INFO_0*>(buf);
-            for(DWORD i=0;i<read;++i){Text x=Text(L".\\")+u[i].usri0_name;SendMessageW(list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(x.c_str()));}NetApiBufferFree(buf);}
-        SendMessageW(list,LB_SETCURSEL,0,0);return TRUE;}
-    if(m==WM_COMMAND&&(LOWORD(w)==IDOK||(LOWORD(w)==4601&&HIWORD(w)==LBN_DBLCLK))){HWND list=GetDlgItem(h,4601);int i=int(SendMessageW(list,LB_GETCURSEL,0,0));
-        if(i>=0){auto out=reinterpret_cast<Text*>(GetWindowLongPtrW(h,DWLP_USER));int n=int(SendMessageW(list,LB_GETTEXTLEN,i,0));out->assign(size_t(n)+1,L'\0');
-            SendMessageW(list,LB_GETTEXT,i,reinterpret_cast<LPARAM>(out->data()));out->resize(size_t(n));}EndDialog(h,i>=0);return TRUE;}
-    if(m==WM_COMMAND&&LOWORD(w)==IDCANCEL){EndDialog(h,0);return TRUE;}
-    return FALSE;
-}
 void logOnEnable(HWND h){bool other=IsDlgButtonChecked(h,4102)==BST_CHECKED;for(int e:{4103,4104,4105,4107,4108,4109})EnableWindow(GetDlgItem(h,e),other);EnableWindow(GetDlgItem(h,4106),!other);}
 INT_PTR CALLBACK logOnPage(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_INITDIALOG){bind(h,l);auto& c=sheet(h)->d.config;bool system=isSystem(c.account);CheckRadioButton(h,4101,4102,system?4101:4102);
@@ -120,7 +106,8 @@ INT_PTR CALLBACK logOnPage(HWND h,UINT m,WPARAM w,LPARAM l){
         logOnEnable(h);sheet(h)->init=false;return TRUE;}
     if(m==WM_COMMAND){int id=LOWORD(w);
         if(id==4101||id==4102||id==4106){logOnEnable(h);changed(h);}
-        else if(id==4107){Text picked;if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(49),h,selectUserProc,reinterpret_cast<LPARAM>(&picked))>0){SetDlgItemTextW(h,4103,picked.c_str());
+        else if(id==4107){Text domain,name;if(pickAccount(h,false,domain,name)){wchar_t host[MAX_COMPUTERNAME_LENGTH+1]{};DWORD hn=ARRAYSIZE(host);GetComputerNameW(host,&hn);
+            Text picked=domain.empty()?name:(!_wcsicmp(domain.c_str(),host)?Text(L"."):domain)+L"\\"+name;SetDlgItemTextW(h,4103,picked.c_str());
             if(builtinAccount(picked)){SetDlgItemTextW(h,4104,L"");SetDlgItemTextW(h,4105,L"");}changed(h);}}
         else if(id>=4103&&id<=4105&&HIWORD(w)==EN_CHANGE)changed(h);return TRUE;}
     if(m==WM_NOTIFY&&reinterpret_cast<NMHDR*>(l)->code==PSN_APPLY){auto& s=*sheet(h);Text acc=itemText(h,4103),p1=itemText(h,4104),p2=itemText(h,4105);
