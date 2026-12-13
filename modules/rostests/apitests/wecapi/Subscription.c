@@ -134,7 +134,7 @@ START_TEST(Subscription)
     }
 
     ok(EcGetSubscriptionRunTimeStatus(NAME, EcSubscriptionRunTimeStatusActive, NULL, 0, sizeof(buffer), out, &used), "status: %lu\n", GetLastError());
-    ok(out->Type == EcVarTypeUInt32 && out->UInt32Val == EcRuntimeStatusActiveStatusDisabled, "a disabled subscription reports %lu\n", out->UInt32Val);
+    ok(out->Type == EcVarTypeUInt32 && out->UInt32Val == EcRuntimeStatusActiveStatusDisabled, "a disabled subscription reports %lu\n", (unsigned long)out->UInt32Val);
 
     ok(EcDeleteSubscription(NAME, 0), "delete: %lu\n", GetLastError());
     ok(!listed(NAME), "the deleted subscription is still enumerated\n");
