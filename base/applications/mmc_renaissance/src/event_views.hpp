@@ -10,6 +10,7 @@ struct EventFilter{
     Text ids,sources,user,computer,machine; // machine: where user names are resolved ("" local) // ids: "1,3,5-99,-76" (a leading minus excludes); sources: names separated by commas; user: account or SID
 };
 Text eventOverview(const Target&);                                                  // the Overview and Summary page text: event counts by level and period, log summary
+Text eventSubscriptions(const Target&);                                              // the Subscriptions page: the Event Collector subscriptions and their status
 Text eventFilterXPath(const EventFilter&);                                          // "*" or "*[System[...]]"; throws Failure on a bad field
 Text eventQueryList(const std::vector<Text>& channels,const Text& xpath);            // <QueryList> over one or more channels
 bool eventQueryValid(const Text& queryList,Text* reason=nullptr);                    // EvtQuery accepts it

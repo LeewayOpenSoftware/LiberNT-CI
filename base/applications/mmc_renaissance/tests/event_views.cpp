@@ -69,6 +69,7 @@ int wmain(){
         Target filtered;filtered.query=eventFilterXPath(f);saveEventsAs(filtered,L"System",{},(dir/L"errors.evtx").wstring());
         auto inErrors=count((dir/L"errors.evtx").c_str(),L"*",EvtQueryFilePath,2);check(inErrors!=size_t(-1)&&inErrors!=size_t(-2),"Save Filtered Log keeps only the filtered events");
         auto overview=eventOverview(local);check(overview.find(L"Summary of Administrative Events")!=Text::npos&&overview.find(L"Log Summary")!=Text::npos&&overview.find(L"Forwarded Events")!=Text::npos&&overview.find(L"	Last 7 days")!=Text::npos,"Overview page: event counts and log summary");
+        auto subscriptions=eventSubscriptions(local);check(subscriptions.find(L"Subscriptions")==0&&(subscriptions.find(L"Name	Status	Type")!=Text::npos||subscriptions.find(L"wecapi.dll")!=Text::npos),"Subscriptions page: table header or a clear reason");
     }catch(const Failure& e){std::wcout<<L"FAIL exception: "<<describe(e)<<std::endl;++failures;}
     std::cout<<(failures?"Event Viewer tests failed: ":"Event Viewer tests passed, failures ")<<failures<<std::endl;
     CoUninitialize();return failures?1:0;}

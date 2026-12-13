@@ -2,6 +2,7 @@
 // the documented QueryList / ViewerConfig XML shapes).
 #include "event_views.hpp"
 #include <commdlg.h>
+#include <evcoll.h>
 #include <sddl.h>
 #include <algorithm>
 #include <filesystem>
@@ -296,6 +297,50 @@ Text eventOverview(const Target& t){
                 +(s.retention==0?L"Overwrite events as needed":s.retention==1?L"Archive the log when full":L"Do not overwrite events");}
         catch(const Failure&){out+=L"n/a\t-\t-\t-";}
         out+=L"\r\n";}
+    return out;}
+// Subscriptions: the Event Collector subscriptions stored by wecapi.dll, shown as a table like the Subscriptions pane of the Windows Event Viewer.
+namespace{
+struct EcApi{
+    HMODULE dll=nullptr;
+    EC_HANDLE(WINAPI*openEnum)(DWORD)=nullptr;BOOL(WINAPI*next)(EC_HANDLE,DWORD,LPWSTR,PDWORD)=nullptr;EC_HANDLE(WINAPI*open)(LPCWSTR,DWORD,DWORD)=nullptr;
+    BOOL(WINAPI*get)(EC_HANDLE,EC_SUBSCRIPTION_PROPERTY_ID,DWORD,DWORD,PEC_VARIANT,PDWORD)=nullptr;BOOL(WINAPI*size)(EC_OBJECT_ARRAY_PROPERTY_HANDLE,PDWORD)=nullptr;
+    BOOL(WINAPI*aget)(EC_OBJECT_ARRAY_PROPERTY_HANDLE,EC_SUBSCRIPTION_PROPERTY_ID,DWORD,DWORD,DWORD,PEC_VARIANT,PDWORD)=nullptr;
+    BOOL(WINAPI*status)(LPCWSTR,EC_SUBSCRIPTION_RUNTIME_STATUS_INFO_ID,LPCWSTR,DWORD,DWORD,PEC_VARIANT,PDWORD)=nullptr;BOOL(WINAPI*close)(EC_HANDLE)=nullptr;
+    bool load(){
+        if(dll)return true;dll=LoadLibraryW(L"wecapi.dll");if(!dll)return false;
+        openEnum=reinterpret_cast<decltype(openEnum)>(GetProcAddress(dll,"EcOpenSubscriptionEnum"));next=reinterpret_cast<decltype(next)>(GetProcAddress(dll,"EcEnumNextSubscription"));
+        open=reinterpret_cast<decltype(open)>(GetProcAddress(dll,"EcOpenSubscription"));get=reinterpret_cast<decltype(get)>(GetProcAddress(dll,"EcGetSubscriptionProperty"));
+        size=reinterpret_cast<decltype(size)>(GetProcAddress(dll,"EcGetObjectArraySize"));aget=reinterpret_cast<decltype(aget)>(GetProcAddress(dll,"EcGetObjectArrayProperty"));
+        status=reinterpret_cast<decltype(status)>(GetProcAddress(dll,"EcGetSubscriptionRunTimeStatus"));close=reinterpret_cast<decltype(close)>(GetProcAddress(dll,"EcClose"));
+        return openEnum&&next&&open&&get&&size&&aget&&status&&close;}
+};
+Text ecString(const EC_VARIANT* v){return v->Type==EcVarTypeString&&v->StringVal?Text(v->StringVal):Text();}
+}
+Text eventSubscriptions(const Target& t){
+    Text out=L"Subscriptions\r\n\r\n";
+    if(!t.machine.empty())return out+L"The subscriptions of a remote computer are not available here.\r\n";
+    static EcApi ec;if(!ec.load())return out+L"The Windows Event Collector API (wecapi.dll) is not available.\r\n";
+    out+=L"Name\tStatus\tType\tSource Computers\tDestination Log\tDescription\r\n";
+    EC_HANDLE e=ec.openEnum(0);if(!e)return out+L"The subscriptions could not be read.\r\n";
+    unsigned count=0;WCHAR name[300];DWORD used=0;
+    while(ec.next(e,ARRAYSIZE(name),name,&used)){
+        ++count;Text status=L"-",type=L"-",sources,log=L"-",description;BYTE buffer[2048];auto v=reinterpret_cast<EC_VARIANT*>(buffer);DWORD n=0;
+        if(ec.status(name,EcSubscriptionRunTimeStatusActive,nullptr,0,sizeof(buffer),v,&n)){
+            switch(v->UInt32Val){case EcRuntimeStatusActiveStatusDisabled:status=L"Disabled";break;case EcRuntimeStatusActiveStatusActive:status=L"Active";break;case EcRuntimeStatusActiveStatusTrying:status=L"Trying";break;default:status=L"Inactive";}
+            if(ec.status(name,EcSubscriptionRunTimeStatusLastError,nullptr,0,sizeof(buffer),v,&n)&&v->UInt32Val)status+=L" (error "+std::to_wstring(v->UInt32Val)+L")";}
+        EC_HANDLE sub=ec.open(name,EC_READ_ACCESS,EC_OPEN_EXISTING);
+        if(sub){
+            if(ec.get(sub,EcSubscriptionType,0,sizeof(buffer),v,&n)&&v->Type==EcVarTypeUInt32)type=v->UInt32Val==EcSubscriptionTypeSourceInitiated?L"Source initiated":L"Collector initiated";
+            if(ec.get(sub,EcSubscriptionDescription,0,sizeof(buffer),v,&n))description=ecString(v);
+            if(ec.get(sub,EcSubscriptionLogFile,0,sizeof(buffer),v,&n)&&v->Type==EcVarTypeString)log=ecString(v);else log=L"Forwarded Events";
+            if(ec.get(sub,EcSubscriptionEventSources,0,sizeof(buffer),v,&n)&&v->Type==EcVarObjectArrayPropertyHandle){
+                DWORD c=0;ec.size(v->PropertyHandleVal,&c);
+                for(DWORD i=0;i<c;++i){BYTE b2[1024];auto a=reinterpret_cast<EC_VARIANT*>(b2);if(ec.aget(v->PropertyHandleVal,EcSubscriptionEventSourceAddress,i,0,sizeof(b2),a,&n)){if(!sources.empty())sources+=L", ";sources+=ecString(a);}}
+                ec.close(v->PropertyHandleVal);}
+            ec.close(sub);}
+        out+=Text(name)+L"\t"+status+L"\t"+type+L"\t"+(sources.empty()?Text(L"0"):sources)+L"\t"+log+L"\t"+description+L"\r\n";}
+    ec.close(e);
+    if(!count)out+=L"\r\nNo subscriptions are configured.\r\n";
     return out;}
 bool eventFilterDialog(HWND owner,const Target& t,bool createView,Text& query,CustomView* view){
     FilterModel model{&t,createView,query,view};

@@ -201,7 +201,7 @@ private:
         of.Flags=OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
         if(!(save?GetSaveFileNameW(&of):GetOpenFileNameW(&of)))return {};return path;}
     // Event Viewer commands: custom views, Filter Current Log, saved logs, log properties and Clear Log.
-    bool overview()const{return active&&active->id==Module::Events&&target.view.empty()&&!target.logFile&&target.channel==L"@overview";} // the Overview and Summary page of the Event Viewer root
+    bool overview()const{return active&&active->id==Module::Events&&target.view.empty()&&!target.logFile&&(target.channel==L"@overview"||target.channel==L"@subscriptions");} // the Overview and Summary page of the Event Viewer root
     void eventCommand(int id){
         try{
             bool view=!target.view.empty(),custom=view&&!activeViewFile.empty();
@@ -268,7 +268,7 @@ private:
                 Text f=s==Text::npos||!s?Text(L"\\"):v.name.substr(0,s);if(_wcsicmp(f.c_str(),category.c_str()+7))continue;}
             else if(!category.empty()&&_wcsicmp(v.type.c_str(),category.c_str()))continue;if(active->id==Module::Policy&&!policyFilterMatch(policyFilter,v))continue;bool hit=match(v.name)||match(v.type)||match(v.value);for(auto& c:v.cells)hit=hit||match(c);if(hit)shown.push_back(i);}
         ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);ListView_SetItemCountEx(list,int(shown.size()),0);InvalidateRect(list,nullptr,FALSE);
-        if(overview()){DWORD stops[]={80,144,236,280};SendMessageW(preview,EM_SETTABSTOPS,4,reinterpret_cast<LPARAM>(stops));SetWindowTextW(preview,shown.empty()?L"":rows[shown[0]].value.c_str());}
+        if(overview()){DWORD overviewStops[]={80,144,236,280},subscriptionStops[]={110,170,250,350,450};bool subs=target.channel==L"@subscriptions";SendMessageW(preview,EM_SETTABSTOPS,subs?5:4,reinterpret_cast<LPARAM>(subs?subscriptionStops:overviewStops));SetWindowTextW(preview,shown.empty()?L"":rows[shown[0]].value.c_str());}
         Text msg=loading?L"Reading system data…":!failure.empty()?failure:std::to_wstring(shown.size())+L" of "+std::to_wstring(rows.size())+L" returned items";
         if(!loading&&failure.empty()&&active->id==Module::Events)msg=(target.view.empty()?(target.channel==L"ForwardedEvents"?Text(L"Forwarded Events"):target.channel):Text(L"Custom view"))+L"   Number of events: "+std::to_wstring(rows.size())+(shown.size()!=rows.size()?L" ("+std::to_wstring(shown.size())+L" shown)":L"")+(rows.size()>=1000?L" · latest 1000 events":L"");
         if(!loading&&failure.empty()&&active->id==Module::Policy)msg=std::to_wstring(shown.size())+L" setting(s)"+(policyFilter.on?L" · Filter On":L"");

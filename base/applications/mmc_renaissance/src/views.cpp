@@ -59,6 +59,7 @@ std::vector<NavNode> navigation(const Snapin& entry,const Target& t){
         int logs=add(Module::Events,L"Windows Logs",root,L"System");
         for(auto c:{L"Application",L"Security",L"Setup",L"System",L"ForwardedEvents"})add(Module::Events,wcscmp(c,L"ForwardedEvents")?c:L"Forwarded Events",logs,c);
         int apps=add(Module::Events,L"Applications and Services Logs",root,L"System");
+        if(!t.logFile){add(Module::Events,L"Subscriptions",root,L"@subscriptions");nav.back().category=L"Subscriptions";}
         if(t.logFile){int saved=add(Module::Events,L"Saved Logs",root,L"System");auto name=t.channel.substr(t.channel.find_last_of(L"\\/")+1);
             add(Module::Events,name,saved,t.channel);nav.back().file=true;}
         try{size_t n=0;for(auto& c:eventChannels(t)){
