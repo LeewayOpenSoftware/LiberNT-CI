@@ -10,10 +10,8 @@
 #include "precomp.h"
 
 INT_PTR CALLBACK
-MusicPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+MusicPageWndProc(HWND hDlg, UINT message, [[maybe_unused]] WPARAM wParam, [[maybe_unused]] LPARAM lParam)
 {
-    UNREFERENCED_PARAMETER(lParam);
-    UNREFERENCED_PARAMETER(wParam);
     switch (message) {
         case WM_INITDIALOG:
         {

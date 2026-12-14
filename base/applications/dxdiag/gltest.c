@@ -168,13 +168,10 @@ static BOOL GL1Render(GL_WINDOW *Window, PD3DTEST_RESULT Result)
     return !Result->Stage;
 }
 
-BOOL GL1Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL GL1Test([[maybe_unused]] GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
     GL_WINDOW Window = {0};
     BOOL Passed;
-
-    UNREFERENCED_PARAMETER(lpDevice);
-    UNREFERENCED_PARAMETER(BootMode);
 
     Passed = GLOpen(&Window, hWnd, "GL1", Result) && GL1Render(&Window, Result);
     GLClose(&Window);
@@ -355,14 +352,11 @@ static VOID GL3Release(GL3_STATE *State)
         State->Functions.DeleteProgram(State->Program);
 }
 
-BOOL GL3Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL GL3Test([[maybe_unused]] GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
     GL_WINDOW Window = {0};
     GL3_STATE State = {0};
     BOOL Passed = FALSE;
-
-    UNREFERENCED_PARAMETER(lpDevice);
-    UNREFERENCED_PARAMETER(BootMode);
 
     if (GL3OpenCore(&Window, hWnd, Result))
     {

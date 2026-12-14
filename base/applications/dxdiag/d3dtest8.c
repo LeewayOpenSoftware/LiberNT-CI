@@ -21,7 +21,7 @@
         } \
     } while (0)
 
-BOOL D3D8Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL D3D8Test([[maybe_unused]] GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
     D3DPRESENT_PARAMETERS PresentParameters;
     D3DTEST_VERTEX Vertices[D3DTEST_MAX_VERTEX_COUNT];
@@ -32,9 +32,6 @@ BOOL D3D8Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
     UINT Count;
     BOOL Passed = FALSE;
     HRESULT hr;
-
-    UNREFERENCED_PARAMETER(lpDevice);
-    UNREFERENCED_PARAMETER(BootMode);
 
     if (!(Direct3D = Direct3DCreate8(D3D_SDK_VERSION)))
     {

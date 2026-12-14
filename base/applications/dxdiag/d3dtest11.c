@@ -187,13 +187,10 @@ static VOID D3D11Release(D3D11_TEST *Test)
         ID3D11Device_Release(Test->Device);
 }
 
-BOOL D3D11Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL D3D11Test([[maybe_unused]] GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
     D3D11_TEST Test = {0};
     BOOL Passed;
-
-    UNREFERENCED_PARAMETER(lpDevice);
-    UNREFERENCED_PARAMETER(BootMode);
 
     Passed = D3D11Setup(&Test, hWnd, Result) && D3D11Render(&Test, Result);
     D3D11Release(&Test);

@@ -187,14 +187,12 @@ static BOOL DDTestRun(GUID *lpDevice, HWND hWnd, BOOL Fullscreen, PCSTR Api, PD3
     return Passed;
 }
 
-BOOL DDWindowedTest(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL DDWindowedTest(GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
-    UNREFERENCED_PARAMETER(BootMode);
     return DDTestRun(lpDevice, hWnd, FALSE, "DDRAW", Result);
 }
 
-BOOL DDFullscreenTest(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL DDFullscreenTest(GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
-    UNREFERENCED_PARAMETER(BootMode);
     return DDTestRun(lpDevice, hWnd, TRUE, "DDRAW_FULLSCREEN", Result);
 }

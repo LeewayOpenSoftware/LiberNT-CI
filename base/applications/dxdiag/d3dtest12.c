@@ -360,13 +360,10 @@ static VOID D3D12Release(D3D12_TEST *Test)
         IDXGIFactory4_Release(Test->Factory);
 }
 
-BOOL D3D12Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL D3D12Test([[maybe_unused]] GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
     D3D12_TEST Test = {0};
     BOOL Passed;
-
-    UNREFERENCED_PARAMETER(lpDevice);
-    UNREFERENCED_PARAMETER(BootMode);
 
     Passed = D3D12Setup(&Test, hWnd, Result) && D3D12Render(&Test, Result);
     D3D12Release(&Test);

@@ -139,7 +139,7 @@ VOID D3DTestStatsSample(D3DTEST_STATS *Stats, DWORD Elapsed, UINT Frames)
     if (Interval < D3DTEST_STATS_PERIOD_MS)
         return;
 
-    Stats->FpsTenths = (ULONG)((ULONGLONG)(Frames - Stats->SampleFrames) * 10000 / Interval);
+    Stats->FpsTenths = (ULONG)((ULONGLONG)(Frames - Stats->SampleFrames) * 10'000 / Interval);
     Stats->HaveFps = TRUE;
     if (D3DTestCpuTimes(&Idle, &Total) && Total > Stats->CpuTotal && Idle >= Stats->CpuIdle)
     {

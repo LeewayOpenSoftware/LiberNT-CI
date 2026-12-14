@@ -441,10 +441,10 @@ InitializeDialog(HWND hwndDlg, PDISPLAY_DEVICEW pDispDevice)
     if (GetRegValue(hKey, NULL, L"HardwareInformation.MemorySize", REG_BINARY, (LPWSTR)&dwMemory, sizeof(dwMemory)))
     {
         /* set chip memory size */
-        if (dwMemory > (1048576))
+        if (dwMemory > (1'048'576))
         {
             /* buggy ATI driver requires that */
-            dwMemory /= 1048576;
+            dwMemory /= 1'048'576;
         }
         szFormat[0] = L'\0';
         if (LoadStringW(hInst, IDS_FORMAT_ADAPTER_MEM, szFormat, sizeof(szFormat)/sizeof(WCHAR)))

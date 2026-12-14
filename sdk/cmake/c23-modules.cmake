@@ -3,6 +3,7 @@ set(OROSI_C23_MODULES
     appwiz
     desk
     disp_b
+    dxdiag
     hdwwiz
     hotplug
     input
@@ -16,4 +17,5 @@ set(OROSI_C23_MODULES
     telephon
     timedate
     usrmgr
+    wusa
 )

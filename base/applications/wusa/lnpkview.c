@@ -158,7 +158,7 @@ static BOOL EnsureDir(WCHAR *path)
 DWORD WusaExtractContainer(const WCHAR *dir)
 {
     WCHAR path[MAX_PATH * 2];
-    BYTE buf[65536];
+    BYTE buf[65'536];
     DWORD i;
 
     lstrcpynW(path, dir, MAX_PATH);

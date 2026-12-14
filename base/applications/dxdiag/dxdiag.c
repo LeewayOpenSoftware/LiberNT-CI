@@ -294,15 +294,12 @@ DxDiagWndProc(HWND hwndDlg, UINT message, WPARAM wParam, LPARAM lParam)
 }
 
 int APIENTRY wWinMain(HINSTANCE hInstance,
-                      HINSTANCE hPrevInstance,
+                      [[maybe_unused]] HINSTANCE hPrevInstance,
                       LPWSTR     lpCmdLine,
-                      int       nCmdShow)
+                      [[maybe_unused]] int       nCmdShow)
 {
 
     INITCOMMONCONTROLSEX InitControls;
-
-    UNREFERENCED_PARAMETER(hPrevInstance);
-    UNREFERENCED_PARAMETER(nCmdShow);
 
     InitControls.dwSize = sizeof(INITCOMMONCONTROLSEX);
     InitControls.dwICC = ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_TREEVIEW_CLASSES;

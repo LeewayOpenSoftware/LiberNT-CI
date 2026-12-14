@@ -204,10 +204,8 @@ InitializeDirectInputDialog(HWND hwndDlg)
 
 
 INT_PTR CALLBACK
-InputPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+InputPageWndProc(HWND hDlg, UINT message, [[maybe_unused]] WPARAM wParam, [[maybe_unused]] LPARAM lParam)
 {
-    UNREFERENCED_PARAMETER(lParam);
-    UNREFERENCED_PARAMETER(wParam);
     switch (message) {
         case WM_INITDIALOG:
         {

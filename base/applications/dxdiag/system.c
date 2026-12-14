@@ -357,15 +357,15 @@ InitializeSystemPage(HWND hwndDlg)
         {
             /* set total mem string */
             szFormat[_countof(szFormat)-1] = L'\0';
-            wsprintfW(szTime, szFormat, (mem.ullTotalPhys/1048576));
+            wsprintfW(szTime, szFormat, (mem.ullTotalPhys/1'048'576));
             SendDlgItemMessageW(hwndDlg, IDC_STATIC_MEM, WM_SETTEXT, 0, (LPARAM)szTime);
         }
 
         if (LoadStringW(hInst, IDS_FORMAT_SWAP, szFormat, _countof(szFormat)))
         {
             /* set swap string */
-            AvailableBytes = (mem.ullTotalPageFile-mem.ullTotalPhys)/1048576;
-            UsedBytes = (mem.ullTotalPageFile-mem.ullAvailPageFile)/1048576;
+            AvailableBytes = (mem.ullTotalPageFile-mem.ullTotalPhys)/1'048'576;
+            UsedBytes = (mem.ullTotalPageFile-mem.ullAvailPageFile)/1'048'576;
 
             szFormat[_countof(szFormat)-1] = L'\0';
             wsprintfW(szTime, szFormat, (UsedBytes), (AvailableBytes));
@@ -390,10 +390,8 @@ InitializeSystemPage(HWND hwndDlg)
 
 
 INT_PTR CALLBACK
-SystemPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+SystemPageWndProc(HWND hDlg, UINT message, [[maybe_unused]] WPARAM wParam, [[maybe_unused]] LPARAM lParam)
 {
-    UNREFERENCED_PARAMETER(lParam);
-    UNREFERENCED_PARAMETER(wParam);
     switch (message)
     {
         case WM_INITDIALOG:

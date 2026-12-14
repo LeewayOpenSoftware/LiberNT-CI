@@ -183,13 +183,10 @@ static VOID D3D10Release(D3D10_TEST *Test)
         ID3D10Device_Release(Test->Device);
 }
 
-BOOL D3D10Test(GUID *lpDevice, HWND hWnd, BOOL BootMode, PD3DTEST_RESULT Result)
+BOOL D3D10Test([[maybe_unused]] GUID *lpDevice, HWND hWnd, [[maybe_unused]] BOOL BootMode, PD3DTEST_RESULT Result)
 {
     D3D10_TEST Test = {0};
     BOOL Passed;
-
-    UNREFERENCED_PARAMETER(lpDevice);
-    UNREFERENCED_PARAMETER(BootMode);
 
     Passed = D3D10Setup(&Test, hWnd, Result) && D3D10Render(&Test, Result);
     D3D10Release(&Test);

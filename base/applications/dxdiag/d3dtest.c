@@ -183,7 +183,7 @@ VOID D3DTestButton(HWND hPage, GUID *lpDevice, D3DTEST_API Api, UINT ButtonId)
     /* TODO: run on the adapter shown by this page, not on the default adapter, for Direct3D 8 and later and OpenGL */
     if (D3DRunTest(lpDevice, Api, FALSE, &Result))
     {
-        Tenths = (ULONG)((ULONGLONG)Result.Frames * 10000 / max(Result.Elapsed, 1));
+        Tenths = (ULONG)((ULONGLONG)Result.Frames * 10'000 / max(Result.Elapsed, 1));
         LoadStringW(hInstance, IDS_D3DTEST_BENCHMARK, Format, ARRAYSIZE(Format));
         hr = StringCchPrintfW(Line, ARRAYSIZE(Line), Format, Name, Tenths / 10, Tenths % 10, Result.Frames, Result.Elapsed);
     }
