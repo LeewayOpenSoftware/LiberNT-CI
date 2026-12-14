@@ -1107,8 +1107,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
 #ifdef __REACTOS__
     if (!(style & TTS_BALLOON) && (TOOLTIPS_IsDark(infoPtr) || TOOLTIPS_IsModern(infoPtr, style)))
     {
-        /* rounded corners and the drop shadow of the Win11 tooltip */
-        SetClassLongPtrW(infoPtr->hwndSelf, GCL_STYLE, GetClassLongPtrW(infoPtr->hwndSelf, GCL_STYLE) | CS_DROPSHADOW);
+        /* rounded corners of the Win11 tooltip; the drop shadow comes from the class style */
         SetWindowRgn(infoPtr->hwndSelf,
                      CreateRoundRectRgn(0, 0, rect.right - rect.left + 1, rect.bottom - rect.top + 1, TOOLTIPS_CORNER, TOOLTIPS_CORNER),
                      FALSE);
@@ -2675,7 +2674,11 @@ TOOLTIPS_Register (void)
     WNDCLASSW wndClass;
 
     ZeroMemory (&wndClass, sizeof(WNDCLASSW));
+#ifdef __REACTOS__
+    wndClass.style         = CS_GLOBALCLASS | CS_DBLCLKS | CS_SAVEBITS | CS_DROPSHADOW;
+#else
     wndClass.style         = CS_GLOBALCLASS | CS_DBLCLKS | CS_SAVEBITS;
+#endif
     wndClass.lpfnWndProc   = TOOLTIPS_WindowProc;
     wndClass.cbClsExtra    = 0;
     wndClass.cbWndExtra    = sizeof(TOOLTIPS_INFO *);
