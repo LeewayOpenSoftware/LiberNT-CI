@@ -121,13 +121,16 @@ private:
                 p.active = haveActive && IsEqualGUID(g, active);
                 p.balanced = IsEqualGUID(g, PW_GUID_BALANCED);
                 ZeroMemory(p.name, sizeof(p.name));
-                if (pName)
+                /* the three built-in plans always use our localized names: powrprof returns a plain
+                   English FriendlyName for them; custom plans keep the name the user gave them */
+                BOOL known = p.balanced || IsEqualGUID(g, PW_GUID_HIGH) || IsEqualGUID(g, PW_GUID_SAVER);
+                if (pName && !known)
                 {
                     DWORD cbName = sizeof(p.name) - sizeof(WCHAR);
                     if (pName(NULL, &g, NULL, NULL, (UCHAR *)p.name, &cbName) != ERROR_SUCCESS)
                         p.name[0] = UNICODE_NULL;
                 }
-                if (!p.name[0] || p.name[0] == L'@')
+                if (known || !p.name[0] || p.name[0] == L'@')
                 {
                     PCWSTR n = p.balanced ? PwText(L"Balanced", L"Equilibrado") :
                                (IsEqualGUID(g, PW_GUID_HIGH) ? PwText(L"High performance", L"Alto rendimiento") :
