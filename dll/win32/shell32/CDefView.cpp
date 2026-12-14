@@ -3081,7 +3081,35 @@ static void FolderTipAddName(LPWSTR list, UINT cch, UINT &n, BOOL &more, LPCWSTR
     ++n;
 }
 
-static void FolderTipWalk(LPCWSTR Dir, FOLDERTIP_WALK &w, UINT depth)
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+#define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x40000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+#define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x400000
+#endif
+
+// The walk runs on Explorer's UI thread and its budget is only checked between entries,
+// so it is confined to online folders of local fixed disks: one FindNextFileW on a share,
+// a sleeping removable disk or a recall-on-access folder can block for seconds.
+static BOOL FolderTipWalkAllowed(LPCWSTR path, DWORD attrs)
+{
+    if (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+        return FALSE;
+    if (PathIsNetworkPathW(path))
+        return FALSE;
+    WCHAR root[MAX_PATH];
+    if (!GetVolumePathNameW(path, root, _countof(root)))
+    {
+        StringCchCopyW(root, _countof(root), path);
+        PathStripToRootW(root);
+    }
+    return GetDriveTypeW(root) == DRIVE_FIXED;
+}
+
+// depth 0 is walked twice: first for its own names and file sizes (descend FALSE), then
+// into its subfolders for the rest of the size (descend TRUE), so the Folders/Files rows
+// are complete even when the budget cuts the walk inside a big subfolder.
+static void FolderTipWalk(LPCWSTR Dir, FOLDERTIP_WALK &w, UINT depth, BOOL descend)
 {
     WCHAR spec[MAX_PATH];
     if (depth > FOLDERTIP_DEPTH || !PathCombineW(spec, Dir, L"*"))
@@ -3104,18 +3132,19 @@ static void FolderTipWalk(LPCWSTR Dir, FOLDERTIP_WALK &w, UINT depth)
         }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
-            if (depth == 0)
+            if (depth == 0 && !descend)
                 FolderTipAddName(w.Folders, _countof(w.Folders), w.nFolders, w.moreFolders, fd.cFileName);
             WCHAR sub[MAX_PATH];
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && PathCombineW(sub, Dir, fd.cFileName))
-                FolderTipWalk(sub, w, depth + 1); // junctions are not followed: no loops
+            if (descend && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && PathCombineW(sub, Dir, fd.cFileName))
+                FolderTipWalk(sub, w, depth + 1, TRUE); // junctions are not followed: no loops
         }
-        else
+        else if (depth == 0 && !descend)
         {
-            if (depth == 0)
-                FolderTipAddName(w.Files, _countof(w.Files), w.nFiles, w.moreFiles, fd.cFileName);
+            FolderTipAddName(w.Files, _countof(w.Files), w.nFiles, w.moreFiles, fd.cFileName);
             w.Size += ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
         }
+        else if (depth > 0)
+            w.Size += ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
     } while (!w.Cut && FindNextFileW(h, &fd));
     FindClose(h);
 }
@@ -3157,8 +3186,17 @@ BOOL CDefView::ComposeFolderInfoTip(PCUITEMID_CHILD pidl, LPWSTR Text, UINT cchT
     FOLDERTIP_WALK *w = (FOLDERTIP_WALK *)LocalAlloc(LPTR, sizeof(*w));
     if (!w)
         return FALSE;
-    w->Start = GetTickCount();
-    FolderTipWalk(path, *w, 0);
+    if (FolderTipWalkAllowed(path, fad.dwFileAttributes))
+    {
+        w->Start = GetTickCount();
+        FolderTipWalk(path, *w, 0, FALSE); // the folder's own level: the names rows
+        if (w->Cut)
+            w->moreFolders = w->moreFiles = TRUE; // cut while listing: the rows end in ", ..."
+        else
+            FolderTipWalk(path, *w, 0, TRUE); // then its subfolders: the rest of the size
+    }
+    else
+        w->Cut = TRUE; // no walk: the tip is Date created alone
 
     WCHAR label[80], value[MAX_PATH];
     UINT used = 0;
