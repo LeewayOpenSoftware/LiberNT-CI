@@ -263,7 +263,8 @@ public:
             if (link.hIcon)
                 DrawIconEx(hdc, rc.left - Scale(20), rc.top, link.hIcon, Scale(16), Scale(16), 0, NULL, DI_NORMAL);
             SelectObject(hdc, ((int)i == m_Hot && link.bEnabled) ? m_hFontHot : m_hFont);
-            SetTextColor(hdc, GetSysColor(link.bEnabled ? COLOR_HOTLIGHT : COLOR_GRAYTEXT));
+            /* as in Windows: plain text at rest, underlined link colour only while hot, never bold */
+            SetTextColor(hdc, GetSysColor(!link.bEnabled ? COLOR_GRAYTEXT : ((int)i == m_Hot ? COLOR_HOTLIGHT : COLOR_WINDOWTEXT)));
             DrawTextW(hdc, link.strTitle, -1, &rc, DT_WORDBREAK | DT_NOPREFIX);
             if ((int)i == m_Focus && ::GetFocus() == m_hWnd)
             {

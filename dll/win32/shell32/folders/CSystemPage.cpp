@@ -84,6 +84,7 @@ private:
     int m_focus;    /* index of the link that has the keyboard focus, -1 none */
     SYSHIT m_hits[SYS_MAX_HITS];
     int m_hitCount;
+    BOOL m_pane;   /* drawing the left task pane: plain text at rest, underlined link colour on hover */
 
     WCHAR m_edition[128], m_version[128], m_cpu[160], m_mem[64], m_systype[96], m_touch[128];
     WCHAR m_compName[MAX_COMPUTERNAME_LENGTH + 2], m_fullName[256], m_desc[256], m_group[256];
@@ -235,10 +236,12 @@ private:
             DrawIconEx(hdc, x, y, m_hShield, ico, ico, 0, NULL, DI_NORMAL);
             w = ico + gap;
         }
-        SelectObject(hdc, enabled ? m_fontLink : m_fontText);
+        BOOL paneHot = m_pane && enabled && m_hitCount == m_hot;
+        SelectObject(hdc, m_pane ? (paneHot ? m_fontLink : m_fontText) : (enabled ? m_fontLink : m_fontText));
         int tw = TextW(hdc, t);
         COLORREF c = !enabled ? GetSysColor(COLOR_GRAYTEXT)
-                              : (m_hitCount == m_hot ? GetSysColor(COLOR_HIGHLIGHT) : GetSysColor(COLOR_HOTLIGHT));
+                              : (m_pane ? GetSysColor(paneHot ? COLOR_HOTLIGHT : COLOR_WINDOWTEXT)
+                                        : (m_hitCount == m_hot ? GetSysColor(COLOR_HIGHLIGHT) : GetSysColor(COLOR_HOTLIGHT)));
         Text(hdc, t, x + w, y, c);
         if (m_hitCount == m_focus && GetFocus() == m_hWnd)
         {
@@ -292,6 +295,7 @@ private:
         m_hitCount = 0;
 
         /* left task pane */
+        m_pane = TRUE;
         int ly = S(20);
         SelectObject(hdc, m_fontText);
         Link(hdc, SysText(L"Control Panel Home", L"Inicio del Panel de control"), S(14), ly, SYSACT_HOME, TRUE, FALSE);
@@ -306,9 +310,11 @@ private:
              SYSACT_ADVANCED, TRUE, TRUE);
         int seeY = prc->bottom - S(64);
         SelectObject(hdc, m_fontText);
-        Text(hdc, SysText(L"See also", L"Vea tambi\x00E9n"), S(14), seeY, GetSysColor(COLOR_WINDOWTEXT));
+        Text(hdc, SysText(L"See also", L"Vea tambi\x00E9n"), S(14), seeY, GetSysColor(COLOR_GRAYTEXT));
         Link(hdc, SysText(L"Security and Maintenance", L"Seguridad y mantenimiento"), S(14), seeY + S(24),
              SYSACT_SECURITY, TRUE, FALSE);
+
+        m_pane = FALSE;
 
         /* title */
         SelectObject(hdc, m_fontTitle);

@@ -221,9 +221,14 @@ AddLink(PAGEDATA *pd, int action, int kind, BOOL enabled, UINT textId)
 static void
 DrawTextLink(HDC hdc, [[maybe_unused]] PAGEDATA *pd, LINK *l, BOOL hot)
 {
+    /* the left task pane (x at the pane margin): plain text at rest, underlined link colour on hover */
+    BOOL pane = l->Rect.left <= S(24);
+
     SelectObject(hdc, hot && l->Enabled ? G->LinkFont : G->Font);
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, !l->Enabled ? ColDisabled : (hot ? ColLinkHot : ColLink));
+    SetTextColor(hdc, !l->Enabled ? ColDisabled
+                                  : (pane ? (hot ? GetSysColor(COLOR_HOTLIGHT) : GetSysColor(COLOR_WINDOWTEXT))
+                                          : (hot ? ColLinkHot : ColLink)));
     DrawTextW(hdc, l->Text, -1, &l->Rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
