@@ -873,3 +873,15 @@
 #define IDS_OU_INSTALLPKG_DESC           1130
 #define IDS_OU_EXPORT_DESC               1131
 #define IDS_OU_ADMIN_NOTE                1132
+#define IDS_PAGE_START                 1133
+#define IDS_START_DESC                 1134
+#define IDS_START_LAYOUT               1135
+#define IDS_START_STYLE                1136
+#define IDS_START_STYLE_DESC           1137
+#define IDS_START_STYLE_OROSI          1138
+#define IDS_START_STYLE_W11            1139
+#define IDS_START_STYLE_CLASSIC        1140
+#define IDS_START_POLICY_NOTE          1141
+#define IDS_START_CONTENT              1142
+#define IDS_START_RECOMMENDED          1143
+#define IDS_START_RECOMMENDED_DESC     1144

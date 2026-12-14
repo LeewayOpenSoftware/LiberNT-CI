@@ -52,6 +52,8 @@ static const PageInfo Pages[] =
       L"network-advancedsettings" },
     { PageId::Background, IDS_PAGE_BACKGROUND, L"image_20_regular", PageId::Personalization, BuildBackground,
       L"personalization-background" },
+    { PageId::Start, IDS_PAGE_START, L"panel_bottom_20_regular", PageId::Personalization, BuildStart,
+      L"start;startmenu;start-menu" },
     { PageId::Taskbar, IDS_PAGE_TASKBAR, L"panel_bottom_20_regular", PageId::Personalization, BuildTaskbar,
       L"taskbar" },
     { PageId::Colors, IDS_PAGE_COLORS, L"color_20_regular", PageId::Personalization, BuildColors,

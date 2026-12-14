@@ -63,6 +63,7 @@ enum class PageId
     Personalization,
     Background,
     Taskbar,
+    Start,
     Colors,
     LockScreen,
     Fonts,
@@ -432,6 +433,7 @@ void BuildNetworkAdvanced(PageBuilder &page);
 void BuildPersonalization(PageBuilder &page);
 void BuildBackground(PageBuilder &page);
 void BuildTaskbar(PageBuilder &page);
+void BuildStart(PageBuilder &page);
 void BuildColors(PageBuilder &page);
 void BuildLockScreen(PageBuilder &page);
 void BuildFonts(PageBuilder &page);

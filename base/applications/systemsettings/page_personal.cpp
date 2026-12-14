@@ -451,6 +451,7 @@ BuildPersonalization(PageBuilder &page)
         .Keywords = Str(IDS_THEMES_KEYWORDS);
     page.Navigate(Str(IDS_PAGE_LOCKSCREEN), Str(IDS_LOCKSCREEN_DESC), L"lock_closed_20_regular", PageId::LockScreen)
         .Keywords = Str(IDS_LOCKSCREEN_KEYWORDS);
+    page.Navigate(Str(IDS_PAGE_START), Str(IDS_START_DESC), L"panel_bottom_20_regular", PageId::Start);
     page.Navigate(Str(IDS_PAGE_TASKBAR), Str(IDS_TASKBAR_DESC), L"panel_bottom_20_regular", PageId::Taskbar);
     page.Navigate(Str(IDS_PAGE_FONTS), Str(IDS_FONTS_DESC), L"text_font_20_regular", PageId::Fonts);
 }
@@ -1169,6 +1170,77 @@ BuildTaskbar(PageBuilder &page)
     AddTaskbarToggle(page, IDS_SHOW_SECONDS, 0, L"clock_20_regular", ADVANCED_KEY, L"ShowSeconds", 0, false);
     AddTaskbarToggle(page, IDS_HIDE_INACTIVE_ICONS, IDS_HIDE_INACTIVE_ICONS_DESC, L"apps_list_20_regular", EXPLORER_KEY,
                      L"EnableAutoTray", 1, false);
+}
+
+/* Start page: which Start menu the shell hosts, and whether it shows Recommended.
+   Advanced\StartMenuStyle is 0 Orosi, 1 Windows 11, 7 classic; a policy twin (machine, then user)
+   wins in explorer, so the picker shows the policy value greyed out when one is set. */
+#define START_POLICY_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
+
+static bool
+ReadStartPolicy(DWORD *style)
+{
+    HKEY roots[2] = { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER };
+
+    for (int i = 0; i < 2; i++)
+    {
+        HKEY key;
+        DWORD type, size = sizeof(DWORD), data = 0;
+        LONG status = RegOpenKeyExW(roots[i], START_POLICY_KEY, 0, KEY_QUERY_VALUE, &key);
+
+        if (status != ERROR_SUCCESS)
+            continue;
+        status = RegQueryValueExW(key, L"StartMenuStyle", NULL, &type, (LPBYTE)&data, &size);
+        RegCloseKey(key);
+        if (status == ERROR_SUCCESS && type == REG_DWORD)
+        {
+            *style = data;
+            return true;
+        }
+    }
+    return false;
+}
+
+static int
+StartStyleToIndex(DWORD style)
+{
+    return style == 1 ? 1 : style == 7 ? 2 : 0;
+}
+
+void
+BuildStart(PageBuilder &page)
+{
+    static const DWORD styles[3] = { 0, 1, 7 };
+    DWORD policy = 0, style;
+    bool locked = !page.Indexing && ReadStartPolicy(&policy);
+    std::vector<std::wstring> choices;
+
+    style = locked ? policy : ReadDword(HKEY_CURRENT_USER, ADVANCED_KEY, L"StartMenuStyle", 0);
+    choices.push_back(Str(IDS_START_STYLE_OROSI));
+    choices.push_back(Str(IDS_START_STYLE_W11));
+    choices.push_back(Str(IDS_START_STYLE_CLASSIC));
+
+    page.Group(Str(IDS_START_LAYOUT));
+    page.Choice(Str(IDS_START_STYLE), Str(IDS_START_STYLE_DESC), L"panel_bottom_20_regular", choices,
+                StartStyleToIndex(style),
+                [](int index)
+                {
+                    if (index < 0 || index > 2)
+                        return;
+                    WriteDword(HKEY_CURRENT_USER, ADVANCED_KEY, L"StartMenuStyle", styles[index]);
+                    BroadcastSetting(L"TraySettings");
+                }).Enabled = !locked;
+    if (locked)
+        page.Text(Str(IDS_START_POLICY_NOTE));
+
+    page.Group(Str(IDS_START_CONTENT));
+    page.Toggle(Str(IDS_START_RECOMMENDED), Str(IDS_START_RECOMMENDED_DESC), L"history_20_regular",
+                ReadDword(HKEY_CURRENT_USER, ADVANCED_KEY, L"Start_IrisRecommendations", 1) != 0,
+                [](int on)
+                {
+                    WriteDword(HKEY_CURRENT_USER, ADVANCED_KEY, L"Start_IrisRecommendations", on != 0);
+                    BroadcastSetting(L"TraySettings");
+                });
 }
 
 static int CALLBACK
