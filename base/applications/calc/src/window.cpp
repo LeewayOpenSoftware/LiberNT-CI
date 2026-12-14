@@ -262,12 +262,14 @@ class Window {
         }
         loadSettings();fonts();theme();created=true;configure();SetFocus(get(Expr));msg(Expr,EM_SETSEL,-1,-1);
     }
-    bool caretHidden=false;
+    // An empty expression line shows no caret, as in Windows Calculator. The edit shows its caret again on its own (focus,
+    // font, selection, mouse), so the state is read back each time instead of assuming an earlier hide still holds.
     void caret(HWND w,bool focused){
-        if(!focused)caretHidden=false; // the caret is destroyed with the focus
-        const bool hide=focused&&(mode==Standard||mode==Scientific)&&GetWindowTextLengthW(w)==0;
-        if(hide&&!caretHidden){HideCaret(w);caretHidden=true;}
-        else if(!hide&&caretHidden){ShowCaret(w);caretHidden=false;}
+        GUITHREADINFO g{sizeof(g)};
+        if(!focused||!GetGUIThreadInfo(GetCurrentThreadId(),&g)||g.hwndCaret!=w)return;
+        const bool visible=(g.flags&GUI_CARETBLINKING)!=0,hide=(mode==Standard||mode==Scientific)&&GetWindowTextLengthW(w)==0;
+        if(hide&&visible)HideCaret(w);
+        else if(!hide&&!visible)ShowCaret(w);
     }
     static LRESULT CALLBACK editProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
         auto self=reinterpret_cast<Window*>(data);
@@ -280,8 +282,12 @@ class Window {
         if(m==WM_CHAR&&self->done&&((wp>='0'&&wp<='9')||wp=='.'||wp=='('))
             SendMessageW(w,EM_SETSEL,0,-1);
         auto r=DefSubclassProc(w,m,wp,lp);
-        if(m==WM_SETFOCUS||m==WM_KILLFOCUS||m==WM_SETTEXT||m==WM_CHAR||m==WM_KEYDOWN||m==WM_PASTE||m==WM_CUT||m==WM_CLEAR||m==WM_UNDO||m==EM_REPLACESEL)
-            self->caret(w,m!=WM_KILLFOCUS&&GetFocus()==w); // an empty expression line shows no caret, as in Windows Calculator
+        switch(m){
+            case WM_SETFOCUS:case WM_SETTEXT:case WM_CHAR:case WM_KEYDOWN:case WM_PASTE:case WM_CUT:case WM_CLEAR:case WM_UNDO:case EM_REPLACESEL:
+            case WM_SETFONT:case EM_SETSEL:case EM_SETMARGINS:case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_LBUTTONDBLCLK:case WM_SIZE:
+                self->caret(w,GetFocus()==w);break;
+            default:break;
+        }
         return r;
     }
     static LRESULT CALLBACK graphProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
