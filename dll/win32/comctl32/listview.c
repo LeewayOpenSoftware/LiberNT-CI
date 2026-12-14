@@ -4131,6 +4131,21 @@ static void LISTVIEW_ShiftIndices(LISTVIEW_INFO *infoPtr, INT nItem, INT directi
     assert(abs(direction) == 1);
     infoPtr->nSelectionMark = shift_item(infoPtr, infoPtr->nSelectionMark, nItem, direction);
 
+    /* the item whose tip the parent still owes, and the one LVM_SETINFOTIP prepared, follow their items;
+       a deleted item takes its tip with it */
+    if (direction < 0 && infoPtr->nInfoTipPending == nItem)
+        infoPtr->nInfoTipPending = -1;
+    else if (infoPtr->nInfoTipPending >= 0)
+        infoPtr->nInfoTipPending = shift_item(infoPtr, infoPtr->nInfoTipPending, nItem, direction);
+    if (direction < 0 && infoPtr->nInfoTipSetItem == nItem)
+    {
+        Free(infoPtr->pszInfoTipSet);
+        infoPtr->pszInfoTipSet = NULL;
+        infoPtr->nInfoTipSetItem = -1;
+    }
+    else if (infoPtr->nInfoTipSetItem >= 0)
+        infoPtr->nInfoTipSetItem = shift_item(infoPtr, infoPtr->nInfoTipSetItem, nItem, direction);
+
     /* But we are not supposed to modify nHotItem! */
 }
 
@@ -10864,6 +10879,7 @@ static BOOL LISTVIEW_SortItems(LISTVIEW_INFO *infoPtr, PFNLVCOMPARE pfnCompare,
     ITEM_INFO *lpItem;
     LPVOID selectionMarkItem = NULL;
     LPVOID focusedItem = NULL;
+    LPVOID infoTipPendingItem = NULL, infoTipSetItem = NULL;
     struct sorting_context context;
     int i;
 
@@ -10886,6 +10902,10 @@ static BOOL LISTVIEW_SortItems(LISTVIEW_INFO *infoPtr, PFNLVCOMPARE pfnCompare,
         selectionMarkItem = DPA_GetPtr(infoPtr->hdpaItems, infoPtr->nSelectionMark);
     if (infoPtr->nFocusedItem >= 0)
         focusedItem = DPA_GetPtr(infoPtr->hdpaItems, infoPtr->nFocusedItem);
+    if (infoPtr->nInfoTipPending >= 0)
+        infoTipPendingItem = DPA_GetPtr(infoPtr->hdpaItems, infoPtr->nInfoTipPending);
+    if (infoPtr->nInfoTipSetItem >= 0)
+        infoTipSetItem = DPA_GetPtr(infoPtr->hdpaItems, infoPtr->nInfoTipSetItem);
 
     context.items = infoPtr->hdpaItems;
     context.compare_func = pfnCompare;
@@ -10909,6 +10929,9 @@ static BOOL LISTVIEW_SortItems(LISTVIEW_INFO *infoPtr, PFNLVCOMPARE pfnCompare,
     /* restore selection mark and focused item */
     infoPtr->nSelectionMark = DPA_GetPtrIndex(infoPtr->hdpaItems, selectionMarkItem);
     infoPtr->nFocusedItem   = DPA_GetPtrIndex(infoPtr->hdpaItems, focusedItem);
+    /* the owed and the prepared infotips follow their items too */
+    infoPtr->nInfoTipPending = infoTipPendingItem ? DPA_GetPtrIndex(infoPtr->hdpaItems, infoTipPendingItem) : -1;
+    infoPtr->nInfoTipSetItem = infoTipSetItem ? DPA_GetPtrIndex(infoPtr->hdpaItems, infoTipSetItem) : -1;
 
     /* I believe nHotItem should be left alone, see LISTVIEW_ShiftIndices */
 
