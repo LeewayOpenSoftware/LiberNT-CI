@@ -118,6 +118,8 @@ class Window {
         if(!a||!b||!c){if(c)DeleteObject(c);if(a)DeleteObject(a);if(b)DeleteObject(b);throw std::bad_alloc();}
         for(HWND c=GetWindow(h,GW_CHILD);c;c=GetWindow(c,GW_HWNDNEXT))
             SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetDlgCtrlID(c)==Result?b:a),TRUE);
+        // The right-aligned line would clip the caret at its end against the client edge.
+        msg(Expr,EM_SETMARGINS,EC_RIGHTMARGIN,MAKELPARAM(0,MulDiv(2,dpi,96)));
         if(ui)DeleteObject(ui);if(display)DeleteObject(display);if(digits)DeleteObject(digits);ui=a;display=b;digits=c;
     }
     bool loadMaterial(COLORREF& fill,int& opacity)const{
