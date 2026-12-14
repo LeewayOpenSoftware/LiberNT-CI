@@ -25,6 +25,7 @@ EXTERN_C const CLSID CLSID_PersonalizationFolder;
 #define LWNAV_CPHOME        0xFFFF
 #define LWPAGE_CATEGORY_SYS 0x201   /* System and Security */
 #define LWPAGE_SYSTEM       0x210   /* System */
+#define LWPAGE_POWER        0x211   /* Power Options */
 
 /* The "Appearance and Personalization" category: the Control Panel folder holds one id for it, and
  * binding it gives a folder whose only child is Personalization */
@@ -34,6 +35,8 @@ PCWSTR CplCategoryNameOfPidl(PCUIDLIST_RELATIVE pidl);
 PITEMID_CHILD CplSysCategoryCreatePidl(VOID);
 BOOL CplIsSysCategoryName(PCWSTR name);
 BOOL CplIsSystemParseName(PCWSTR name);
+BOOL CplIsPowerParseName(PCWSTR name);
+HRESULT PowerPage_CreateView(PCIDLIST_ABSOLUTE pidlRoot, REFIID riid, LPVOID *ppvOut);
 HRESULT SystemPage_CreateView(PCIDLIST_ABSOLUTE pidlRoot, REFIID riid, LPVOID *ppvOut);
 PITEMID_CHILD CplCategoryCreatePidl(VOID);
 BOOL CplIsCategoryPidl(PCUIDLIST_RELATIVE pidl);

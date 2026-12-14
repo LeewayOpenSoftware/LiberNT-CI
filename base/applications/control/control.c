@@ -181,6 +181,8 @@ wWinMain(HINSTANCE hInstance,
             /* System is a page of the Control Panel namespace: Control Panel > System and Security > System */
             if (!_wcsicmp(argv[argi + 1], L"Microsoft.System"))
                 hr = OpenShellFolder(L"\\::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}") ? S_OK : E_FAIL;
+            else if (!_wcsicmp(argv[argi + 1], L"Microsoft.PowerOptions"))
+                hr = OpenShellFolder(L"\\::{025A5937-A6BE-4686-A844-36FE4BEC8B6D}") ? S_OK : E_FAIL;
             else
                 hr = OpenControlPanelItem(argv[argi + 1], pszPage);
         }

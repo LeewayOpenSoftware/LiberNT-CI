@@ -60,6 +60,7 @@ list(APPEND SOURCE
     folders/CCplCategoryView.cpp
     folders/CPersonalizationFolder.cpp
     folders/CSystemPage.cpp
+    folders/CPowerPage.cpp
     folders/CNetCenterFolder.cpp
     folders/CFirewallFolder.cpp
     folders/CRecycleBin.cpp

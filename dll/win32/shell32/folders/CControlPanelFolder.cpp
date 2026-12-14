@@ -378,13 +378,13 @@ HRESULT WINAPI CControlPanelFolder::ParseDisplayName(
     DWORD *pdwAttributes)
 {
     /* System is reached through System and Security: Control Panel > System and Security > System */
-    if (lpszDisplayName && ppidl && (CplIsSystemParseName(lpszDisplayName) || CplIsSysCategoryName(lpszDisplayName)))
+    if (lpszDisplayName && ppidl && (CplIsSystemParseName(lpszDisplayName) || CplIsPowerParseName(lpszDisplayName) || CplIsSysCategoryName(lpszDisplayName)))
     {
         PITEMID_CHILD pidlCatS = CplSysCategoryCreatePidl();
         if (!pidlCatS)
             return E_OUTOFMEMORY;
         PIDLIST_RELATIVE pidlResS = (PIDLIST_RELATIVE)pidlCatS;
-        if (CplIsSystemParseName(lpszDisplayName))
+        if (CplIsSystemParseName(lpszDisplayName) || CplIsPowerParseName(lpszDisplayName))
         {
             CComPtr<IShellFolder> psfCatS;
             PIDLIST_ABSOLUTE pidlAbsCatS = ILCombine(pidlRoot, pidlCatS);

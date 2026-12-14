@@ -59,6 +59,7 @@ static const CplTask g_Tasks[] =
     { 3, L"{8E908FC9-BECC-40f6-915B-F4CA0E70D03D}" }, /* Network and Sharing Center */
     { 3, L"{A3DD4F92-658A-410F-84FD-6FBBBEF2FFFE}" }, /* Internet Options */
     { 2, L"{A8A91A66-3A7D-4424-8D24-04E180695C7A}" }, /* Devices and Printers */
+    { 2, L"{025A5937-A6BE-4686-A844-36FE4BEC8B6D}" }, /* Power Options */
     { 2, L"{7A979262-40CE-46ff-AEEE-7884AC3B6136}" }, /* Add Hardware */
     { 2, L"{F2DDFC82-8F12-4CDD-B7DC-D4FE1425AA4D}" }, /* Sound */
     { 2, L"{6C8EEC18-8D75-41B2-A177-8831D59D2D50}" }, /* Mouse */

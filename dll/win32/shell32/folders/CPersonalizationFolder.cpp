@@ -21,6 +21,7 @@ EXTERN_C const CLSID CLSID_PersonalizationFolder =
 #define PERS_ROOT_PARSE L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
 #define PERS_PIDL_SIG   0x5043
 #define SYS_CLSID_TEXT  L"{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}"
+#define POWER_CLSID_TEXT L"{025A5937-A6BE-4686-A844-36FE4BEC8B6D}"
 
 /* The "Appearance and Personalization" category between the Control Panel and Personalization */
 #define LWPAGE_CATEGORY 0x200
@@ -148,6 +149,11 @@ BOOL CplIsSysCategoryName(PCWSTR name)
 BOOL CplIsSystemParseName(PCWSTR name)
 {
     return !lstrcmpiW(name, L"::" SYS_CLSID_TEXT);
+}
+
+BOOL CplIsPowerParseName(PCWSTR name)
+{
+    return !lstrcmpiW(name, L"::" POWER_CLSID_TEXT);
 }
 
 BOOL CplIsCategoryName(PCWSTR name)
@@ -691,7 +697,7 @@ HRESULT WINAPI CPersonalizationFolder::Initialize(PCIDLIST_ABSOLUTE pidl)
     UINT raw = PersRawPage(ILFindLastID(m_pidlRoot));
     UINT page = PersPidlPage(ILFindLastID(m_pidlRoot));
     m_page = raw == LWPAGE_CATEGORY ? LWPAGE_CATEGORY : (page < LWPAGE_COUNT ? page : LWPAGE_MAIN);
-    if (raw == LWPAGE_CATEGORY_SYS || raw == LWPAGE_SYSTEM)
+    if (raw == LWPAGE_CATEGORY_SYS || raw == LWPAGE_SYSTEM || raw == LWPAGE_POWER)
         m_page = raw;
     return S_OK;
 }
@@ -713,10 +719,12 @@ HRESULT WINAPI CPersonalizationFolder::ParseDisplayName(HWND hwndOwner, LPBC pbc
     if (m_page == LWPAGE_CATEGORY_SYS)
     {
         /* the System and Security category holds System, by its name or by its class id */
-        if (!CplIsSystemParseName(lpszDisplayName) && lstrcmpiW(lpszDisplayName, L"System") &&
+        BOOL isPower = CplIsPowerParseName(lpszDisplayName) || !lstrcmpiW(lpszDisplayName, L"Power Options") ||
+                       !lstrcmpiW(lpszDisplayName, L"Opciones de energ\x00ED" L"a");
+        if (!isPower && !CplIsSystemParseName(lpszDisplayName) && lstrcmpiW(lpszDisplayName, L"System") &&
             lstrcmpiW(lpszDisplayName, L"Sistema"))
             return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-        *ppidl = (PIDLIST_RELATIVE)PersCreatePidl(LWPAGE_SYSTEM);
+        *ppidl = (PIDLIST_RELATIVE)PersCreatePidl(isPower ? LWPAGE_POWER : LWPAGE_SYSTEM);
         if (!*ppidl)
             return E_OUTOFMEMORY;
         if (pchEaten)
@@ -775,7 +783,7 @@ HRESULT WINAPI CPersonalizationFolder::BindToObject(PCUIDLIST_RELATIVE pidl, LPB
     UINT page = PersPidlPage(pidl);
     if (m_page == LWPAGE_CATEGORY_SYS)
     {
-        if (PersRawPage(pidl) != LWPAGE_SYSTEM || !ILIsEmpty(ILGetNext(pidl)))
+        if ((PersRawPage(pidl) != LWPAGE_SYSTEM && PersRawPage(pidl) != LWPAGE_POWER) || !ILIsEmpty(ILGetNext(pidl)))
             return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
         PITEMID_CHILD pidlSys = ILCloneFirst(pidl);
         if (!pidlSys)
@@ -793,7 +801,7 @@ HRESULT WINAPI CPersonalizationFolder::BindToObject(PCUIDLIST_RELATIVE pidl, LPB
             return hrSys;
         return pSys->QueryInterface(riid, ppvOut);
     }
-    if (m_page == LWPAGE_SYSTEM)
+    if (m_page == LWPAGE_SYSTEM || m_page == LWPAGE_POWER)
         return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     if (m_page == LWPAGE_CATEGORY)
     {
@@ -871,6 +879,13 @@ HRESULT WINAPI CPersonalizationFolder::CreateViewObject(HWND hwndOwner, REFIID r
         ILFree(pidlRoot);
         return hrSys;
     }
+    if (m_page == LWPAGE_POWER)
+    {
+        /* the Power Options page: its own view, the address bar belongs to Explorer */
+        HRESULT hrPow = PowerPage_CreateView(pidlRoot, riid, ppvOut);
+        ILFree(pidlRoot);
+        return hrPow;
+    }
     if (m_page == LWPAGE_CATEGORY || m_page == LWPAGE_CATEGORY_SYS)
     {
         /* the category page of the Control Panel, in the Control Panel's own view */
@@ -940,10 +955,12 @@ HRESULT WINAPI CPersonalizationFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, 
 HRESULT WINAPI CPersonalizationFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags, LPSTRRET strRet)
 {
     UINT page = PersRawPage(pidl);
-    if (!strRet || (page >= LWPAGE_COUNT && page != LWPAGE_CATEGORY && page != LWPAGE_CATEGORY_SYS && page != LWPAGE_SYSTEM))
+    if (!strRet || (page >= LWPAGE_COUNT && page != LWPAGE_CATEGORY && page != LWPAGE_CATEGORY_SYS && page != LWPAGE_SYSTEM && page != LWPAGE_POWER))
         return E_INVALIDARG;
     if (page == LWPAGE_SYSTEM)
         return SHSetStrRet(strRet, PersIsSpanish() ? L"Sistema" : L"System");
+    if (page == LWPAGE_POWER)
+        return SHSetStrRet(strRet, PersIsSpanish() ? L"Opciones de energ\x00ED" L"a" : L"Power Options");
     if (page == LWPAGE_CATEGORY || page == LWPAGE_CATEGORY_SYS)
         return SHSetStrRet(strRet, CplCategoryNameOfPidl(pidl));
     return SHSetStrRet(strRet, PersPageName(page));
