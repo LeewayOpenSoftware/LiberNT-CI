@@ -226,12 +226,26 @@ TOOLTIPS_InitSystemSettings (TOOLTIPS_INFO *infoPtr)
 #define TOOLTIPS_DARK_BK   RGB(33, 33, 33)
 #define TOOLTIPS_DARK_TEXT RGB(120, 120, 120)
 
+/* The desktop's icon list stays light in a dark session, like Windows 11. */
+static BOOL
+TOOLTIPS_IsDesktopWindow (HWND hwnd)
+{
+    WCHAR szClass[16];
+
+    hwnd = hwnd ? GetAncestor(hwnd, GA_ROOT) : NULL;
+    return hwnd && GetClassNameW(hwnd, szClass, ARRAY_SIZE(szClass)) &&
+           (!lstrcmpiW(szClass, L"Progman") || !lstrcmpiW(szClass, L"WorkerW"));
+}
+
 static BOOL
 TOOLTIPS_IsDark (const TOOLTIPS_INFO *infoPtr)
 {
     BOOL bDarkMode = FALSE;
     HWND hwndOwner = GetWindow(infoPtr->hwndSelf, GW_OWNER);
 
+    if (TOOLTIPS_IsDesktopWindow(hwndOwner) ||
+        (infoPtr->nCurrentTool != -1 && TOOLTIPS_IsDesktopWindow(infoPtr->tools[infoPtr->nCurrentTool].hwnd)))
+        return FALSE;
     if (hwndOwner)
         bDarkMode = GetPropW(hwndOwner, L"ReactOS.Dwm.ImmersiveDarkMode") != NULL;
     if (!bDarkMode && infoPtr->nCurrentTool != -1)
