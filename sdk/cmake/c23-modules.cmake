@@ -17,3 +17,7 @@ set(OROSI_C23_MODULES
     timedate
     usrmgr
 )
+
+# Test modules: set to C23 only where the build has them as targets
+set(OROSI_C23_TEST_MODULES
+)

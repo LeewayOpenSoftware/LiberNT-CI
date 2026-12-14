@@ -76,6 +76,15 @@ function(orosi_apply_c23_modules)
     foreach(_module ${OROSI_C23_MODULES})
         set_module_c_standard(${_module} 23)
     endforeach()
+    # Test modules are targets only when their tests are built (rostests on,
+    # the architecture and toolchain not excluding them); the others are skipped
+    foreach(_module ${OROSI_C23_TEST_MODULES})
+        if(TARGET ${_module})
+            set_module_c_standard(${_module} 23)
+        else()
+            message(STATUS "C23: ${_module} (test) not built here")
+        endif()
+    endforeach()
 endfunction()
 
 orosi_c23_probe()
