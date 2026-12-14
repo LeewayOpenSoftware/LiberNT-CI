@@ -2385,6 +2385,7 @@ CreateSecurityPageEx(IN LPSECURITYINFO psi,
     }
     else if (Mode == PageInSheet)
     {
+        sPage->InSheet = TRUE;
         sPage->ReadOnly = (ObjectInfo.dwFlags & SI_ADVANCED) != 0;
     }
     sPage->ServerName = SystemName;

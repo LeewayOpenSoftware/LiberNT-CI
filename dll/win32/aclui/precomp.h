@@ -74,6 +74,7 @@ typedef struct _SECURITY_PAGE
     UINT Dirty : 1;         /* the principals' ACEs were edited since the last apply */
     UINT EditMode : 1;      /* the page of the Edit... sheet */
     UINT ReadOnly : 1;      /* a page with Advanced: changes go through Edit... */
+    UINT InSheet : 1;       /* the page of a caller's sheet (CreateSecurityPage) */
     LPWSTR OwnerText;       /* the owner's display name (Advanced shows it) */
 
     LPCWSTR ServerName;

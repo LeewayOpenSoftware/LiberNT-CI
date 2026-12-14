@@ -1809,7 +1809,9 @@ AdvancedDlgProc(IN HWND hDlg,
                                                StubPageProc, IDS_ADV_AUDIT_STUB);
             ad->hPages[2] = CreateDialogParamW(hDllInstance, MAKEINTRESOURCEW(IDD_ADV_STUB), hDlg,
                                                StubPageProc, IDS_ADV_EFFECTIVE_STUB);
-            if (!ad->sp->ReadOnly)
+            /* the Name row belongs to a page in a caller's sheet (file properties);
+               EditSecurity (regedit) has none, as on Windows */
+            if (!ad->sp->InSheet)
                 AdvHideNameRow(ad);
             AdvPlacePages(ad);
             AdvShowPage(ad, 0);
