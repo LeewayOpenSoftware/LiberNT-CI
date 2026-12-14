@@ -5907,23 +5907,53 @@ static BOOL LISTVIEW_DrawItem(LISTVIEW_INFO *infoPtr, HDC hdc, INT nItem, ITERAT
 
     if (subitems)
     {
+        INT *columns, count = 0, k, j;
+        WCHAR szItemText[DISP_TEXT_SIZE];
+        LVITEMW item0 = lvItem;
+        RECT rcItem0 = nmlvcd.nmcd.rc;
+
+        /* the item's own text, kept for when a moved first column comes after other subitems */
+        if (lvItem.pszText == szDispText)
+        {
+            lstrcpynW(szItemText, szDispText, DISP_TEXT_SIZE);
+            item0.pszText = szItemText;
+        }
+
+        /* the subitems go in the order the columns are shown, as on Windows */
+        columns = Alloc(DPA_GetPtrCount(infoPtr->hdpaColumns) * sizeof(INT) + sizeof(INT));
+        if (!columns) return FALSE;
         while (iterator_next(subitems))
         {
+            INT left = LISTVIEW_GetColumnInfo(infoPtr, subitems->nItem)->rcHeader.left;
+
+            for (j = count; j > 0 && LISTVIEW_GetColumnInfo(infoPtr, columns[j - 1])->rcHeader.left > left; j--)
+                columns[j] = columns[j - 1];
+            columns[j] = subitems->nItem;
+            count++;
+        }
+
+        for (k = 0; k < count; k++)
+        {
             DWORD subitemstage = CDRF_DODEFAULT;
+            INT nSubItem = columns[k];
 
             /* We need to query for each subitem, item's data (subitem == 0) is already here at this point */
-            if (subitems->nItem)
+            if (nSubItem)
             {
                 lvItem.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_INDENT;
                 lvItem.stateMask = LVIS_SELECTED | LVIS_FOCUSED | LVIS_STATEIMAGEMASK | LVIS_CUT | LVIS_OVERLAYMASK;
                 lvItem.iItem = nItem;
-                lvItem.iSubItem = subitems->nItem;
+                lvItem.iSubItem = nSubItem;
                 lvItem.state = 0;
                 lvItem.lParam = 0;
                 lvItem.cchTextMax = DISP_TEXT_SIZE;
                 lvItem.pszText = szDispText;
                 szDispText[0] = 0;
-                if (!LISTVIEW_GetItemW(infoPtr, &lvItem)) return FALSE;
+                if (!LISTVIEW_GetItemW(infoPtr, &lvItem))
+                {
+                    Free(columns);
+                    return FALSE;
+                }
                 if (infoPtr->dwLvExStyle & LVS_EX_FULLROWSELECT)
 	            lvItem.state = LISTVIEW_GetItemState(infoPtr, nItem, LVIS_SELECTED);
                 if (lvItem.pszText == LPSTR_TEXTCALLBACKW) lvItem.pszText = callbackW;
@@ -5932,13 +5962,19 @@ static BOOL LISTVIEW_DrawItem(LISTVIEW_INFO *infoPtr, HDC hdc, INT nItem, ITERAT
                 /* update custom draw data */
                 LISTVIEW_GetItemMetrics(infoPtr, &lvItem, &nmlvcd.nmcd.rc, NULL, NULL, NULL, NULL);
                 OffsetRect(&nmlvcd.nmcd.rc, pos.x, pos.y);
-                nmlvcd.iSubItem = subitems->nItem;
+                nmlvcd.iSubItem = nSubItem;
+            }
+            else if (k)
+            {
+                lvItem = item0;
+                nmlvcd.nmcd.rc = rcItem0;
+                nmlvcd.iSubItem = 0;
             }
 
             if (cdsubitemmode & CDRF_NOTIFYSUBITEMDRAW)
                 subitemstage = notify_customdraw(infoPtr, CDDS_SUBITEM | CDDS_ITEMPREPAINT, &nmlvcd);
 
-            if (subitems->nItem == 0 || (cdmode & CDRF_NOTIFYITEMDRAW))
+            if (nSubItem == 0 || (cdmode & CDRF_NOTIFYITEMDRAW))
                 prepaint_setup(infoPtr, hdc, &nmlvcd, FALSE);
             else if (!(infoPtr->dwLvExStyle & LVS_EX_FULLROWSELECT))
                 prepaint_setup(infoPtr, hdc, &nmlvcd, TRUE);
@@ -5949,6 +5985,7 @@ static BOOL LISTVIEW_DrawItem(LISTVIEW_INFO *infoPtr, HDC hdc, INT nItem, ITERAT
             if (subitemstage & CDRF_NOTIFYPOSTPAINT)
                 subitemstage = notify_customdraw(infoPtr, CDDS_SUBITEM | CDDS_ITEMPOSTPAINT, &nmlvcd);
         }
+        Free(columns);
     }
     else
     {
