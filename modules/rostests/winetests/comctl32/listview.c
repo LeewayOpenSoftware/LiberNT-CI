@@ -2307,6 +2307,61 @@ static void test_customdraw(void)
     DestroyWindow(hwnd);
 }
 
+static int cd_order[8], cd_order_count;
+
+static LRESULT WINAPI cd_order_wndproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_NOTIFY && ((NMHDR *)lParam)->code == NM_CUSTOMDRAW)
+    {
+        NMLVCUSTOMDRAW *nmlvcd = (NMLVCUSTOMDRAW *)lParam;
+
+        switch (nmlvcd->nmcd.dwDrawStage)
+        {
+        case CDDS_PREPAINT:
+            return CDRF_NOTIFYITEMDRAW;
+        case CDDS_ITEMPREPAINT:
+            return CDRF_NOTIFYSUBITEMDRAW;
+        case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
+            if (cd_order_count < ARRAY_SIZE(cd_order))
+                cd_order[cd_order_count++] = nmlvcd->iSubItem;
+            return CDRF_DODEFAULT;
+        }
+        return CDRF_DODEFAULT;
+    }
+    return DefWindowProcA(hwnd, message, wParam, lParam);
+}
+
+static void test_customdraw_column_order(void)
+{
+    static const int order[3] = { 0, 2, 1 };
+    WNDPROC oldwndproc;
+    HWND hwnd;
+    BOOL ret;
+
+    hwnd = create_listview_control(LVS_REPORT);
+    insert_column(hwnd, 0);
+    insert_column(hwnd, 1);
+    insert_column(hwnd, 2);
+    insert_item(hwnd, 0);
+
+    ret = SendMessageA(hwnd, LVM_SETCOLUMNORDERARRAY, 3, (LPARAM)order);
+    ok(ret, "LVM_SETCOLUMNORDERARRAY failed\n");
+
+    oldwndproc = (WNDPROC)SetWindowLongPtrA(hwndparent, GWLP_WNDPROC, (LONG_PTR)cd_order_wndproc);
+
+    /* the subitems are notified in the order they are shown, not in index order */
+    cd_order_count = 0;
+    InvalidateRect(hwnd, NULL, TRUE);
+    UpdateWindow(hwnd);
+    ok(cd_order_count == 3, "got %d subitem notifications\n", cd_order_count);
+    if (cd_order_count == 3)
+        ok(cd_order[0] == 0 && cd_order[1] == 2 && cd_order[2] == 1,
+           "got order %d,%d,%d\n", cd_order[0], cd_order[1], cd_order[2]);
+
+    SetWindowLongPtrA(hwndparent, GWLP_WNDPROC, (LONG_PTR)oldwndproc);
+    DestroyWindow(hwnd);
+}
+
 static LRESULT WINAPI customdraw_background_wndproc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
 {
     if (message == WM_NOTIFY)
@@ -8378,6 +8433,7 @@ START_TEST(listview)
     test_create(FALSE);
     test_redraw();
     test_customdraw();
+    test_customdraw_column_order();
     test_customdraw_background(FALSE);
     test_icon_spacing();
     test_color();
