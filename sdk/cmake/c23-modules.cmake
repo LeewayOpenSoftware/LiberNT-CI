@@ -3,4 +3,5 @@ set(OROSI_C23_MODULES
     input
     intl
     leewaydisp
+    main
 )
