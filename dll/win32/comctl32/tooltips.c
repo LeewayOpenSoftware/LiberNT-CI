@@ -244,13 +244,13 @@ TOOLTIPS_IsDark (const TOOLTIPS_INFO *infoPtr)
            infoPtr->clrText == comctl32_color.clrInfoText;
 }
 
-/* Win11 light tooltip: light fill, 1px border, 4px corners, shadow. Classic themes and applications that
+/* Win11 light tooltip: light fill, 1px border, 3px corners, shadow. Classic themes and applications that
    chose their own colors keep the stock look. */
 #define TOOLTIPS_LIGHT_BK     RGB(249, 249, 249)
-#define TOOLTIPS_LIGHT_TEXT   RGB(26, 26, 26)
+#define TOOLTIPS_LIGHT_TEXT   RGB(87, 87, 87)
 #define TOOLTIPS_LIGHT_BORDER RGB(229, 229, 229)
 #define TOOLTIPS_DARK_BORDER  RGB(67, 67, 67)
-#define TOOLTIPS_CORNER       8 /* ellipse diameter: 4px radius */
+#define TOOLTIPS_CORNER       6 /* ellipse diameter: 3px radius */
 
 static BOOL
 TOOLTIPS_IsModern (const TOOLTIPS_INFO *infoPtr, DWORD dwStyle)
