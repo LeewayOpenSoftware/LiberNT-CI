@@ -31,6 +31,10 @@
  * the header included. wParam is the gap; 0 removes it. */
 #define LVM_OROSI_SETREPORTLEFTGAP  (LVM_FIRST + 0xF4)
 
+/* Extra space, in pixels, before the icon of the first column of a list view in details view
+ * (wParam) and between that icon and the item label (lParam). 0 keeps the classic layout. */
+#define LVM_OROSI_SETREPORTICONINSET (LVM_FIRST + 0xF5)
+
 /* Minimum height, in pixels, of a header control. wParam is the height; 0 removes it.
  * The header is never smaller than its font height plus its border. */
 #define HDM_OROSI_SETMINHEIGHT      (HDM_FIRST + 0x40)

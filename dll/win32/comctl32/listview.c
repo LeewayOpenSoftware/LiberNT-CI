@@ -358,6 +358,8 @@ typedef struct tagLISTVIEW_INFO
   INT nRowBandInset;       /* LVM_OROSI_SETROWBANDINSET: vertical inset of the report row band */
   INT nRowBandExtend;      /* LVM_OROSI_SETROWBANDINSET lParam: band rows past the row bottom */
   INT nReportLeftGap;      /* LVM_OROSI_SETREPORTLEFTGAP: space left of the first column */
+  INT nReportIconInset;    /* LVM_OROSI_SETREPORTICONINSET: extra space before the first column's icon */
+  INT nReportLabelGap;     /* LVM_OROSI_SETREPORTICONINSET lParam: extra space between icon and label */
   BOOL bFocusFrame;        /* LVM_OROSI_SETFOCUSFRAME: text-color focus frame, selected items too */
   BOOL redraw;             /* WM_SETREDRAW switch */
 
@@ -2856,7 +2858,7 @@ static void LISTVIEW_GetItemMetrics(const LISTVIEW_INFO *infoPtr, const LVITEMW 
 	    {
 		/* we need the indent in report mode */
 		assert(lpLVItem->mask & LVIF_INDENT);
-		Icon.left += infoPtr->iconSize.cx * lpLVItem->iIndent + REPORT_MARGINX;
+		Icon.left += infoPtr->iconSize.cx * lpLVItem->iIndent + REPORT_MARGINX + infoPtr->nReportIconInset;
 	    }
 
 	    Icon.top    = Box.top + max(0, (infoPtr->nItemHeight - infoPtr->iconSize.cy) / 2);
@@ -2965,6 +2967,8 @@ calc_label:
 	else if (infoPtr->uView == LV_VIEW_DETAILS)
 	{
 	    Label.left = Icon.right;
+	    if (lpLVItem->iSubItem == 0 && Icon.right > Icon.left)
+	        Label.left += infoPtr->nReportLabelGap;
 	    Label.top = Box.top;
 	    Label.right = lpLVItem->iSubItem ? lpColumnInfo->rcHeader.right :
 			  lpColumnInfo->rcHeader.right - lpColumnInfo->rcHeader.left;
@@ -12685,6 +12689,15 @@ static LRESULT LISTVIEW_SetReportLeftGap(LISTVIEW_INFO *infoPtr, INT gap)
     return 0;
 }
 
+static LRESULT LISTVIEW_SetReportIconInset(LISTVIEW_INFO *infoPtr, INT inset, INT gap)
+{
+    infoPtr->nReportIconInset = max(inset, 0);
+    infoPtr->nReportLabelGap = max(gap, 0);
+    if (infoPtr->uView == LV_VIEW_DETAILS)
+        LISTVIEW_InvalidateList(infoPtr);
+    return 0;
+}
+
 static LRESULT LISTVIEW_SetRowBandInset(LISTVIEW_INFO *infoPtr, INT inset, INT extend)
 {
     infoPtr->nRowBandInset = max(inset, 0);
@@ -14291,6 +14304,9 @@ LISTVIEW_WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
   case LVM_OROSI_SETREPORTLEFTGAP:
     return LISTVIEW_SetReportLeftGap(infoPtr, (INT)wParam);
+
+  case LVM_OROSI_SETREPORTICONINSET:
+    return LISTVIEW_SetReportIconInset(infoPtr, (INT)wParam, (INT)lParam);
 
   case LVM_OROSI_SETFOCUSFRAME:
     return LISTVIEW_SetFocusFrame(infoPtr, (BOOL)wParam);
