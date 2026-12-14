@@ -351,3 +351,7 @@
 #define IDC_SECERR_ICON                 2201
 #define IDC_SECERR_PATH                 2202
 #define IDC_SECERR_REASON               2203
+
+/* Security progress */
+#define IDD_SECURITY_APPLY_PROGRESS     2204
+#define IDC_SECPROG_PATH                2205

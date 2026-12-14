@@ -426,28 +426,99 @@ TreeErrorProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
     return FALSE;
 }
 
+/* the walk down the tree runs on this thread (the owner privileges are on its token);
+   the progress window names each key and its Cancel stops the walk */
+typedef struct _TREE_PROGRESS
+{
+    HWND hOwner;
+    HWND hDlg;
+    DWORD Start;
+    BOOL Cancelled;
+} TREE_PROGRESS;
+
+static INT_PTR CALLBACK
+TreeProgressProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    TREE_PROGRESS *State = (TREE_PROGRESS *)GetWindowLongPtrW(hDlg, DWLP_USER);
+
+    switch (uMsg)
+    {
+        case WM_INITDIALOG:
+            SetWindowLongPtrW(hDlg, DWLP_USER, lParam);
+            return TRUE;
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDCANCEL && State)
+            {
+                State->Cancelled = TRUE;
+                EnableWindow(GetDlgItem(hDlg, IDCANCEL), FALSE);
+                return TRUE;
+            }
+            break;
+    }
+    return FALSE;
+}
+
+/* the window shows up once the walk has taken half a second, so a small tree does not flash it */
+static VOID
+TreeProgressPump(TREE_PROGRESS *State, LPCWSTR Name)
+{
+    MSG Msg;
+
+    if (!State->hDlg && GetTickCount() - State->Start >= 500)
+    {
+        State->hDlg = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_SECURITY_APPLY_PROGRESS),
+                                         State->hOwner, TreeProgressProc, (LPARAM)State);
+        if (State->hDlg)
+        {
+            if (State->hOwner)
+                EnableWindow(State->hOwner, FALSE);
+            ShowWindow(State->hDlg, SW_SHOW);
+        }
+    }
+    if (!State->hDlg)
+        return;
+    if (Name)
+        SetDlgItemTextW(State->hDlg, IDC_SECPROG_PATH, Name);
+    while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+    {
+        if (Msg.message == WM_QUIT)
+        {
+            PostQuitMessage((int)Msg.wParam);
+            State->Cancelled = TRUE;
+            break;
+        }
+        if (!IsDialogMessageW(State->hDlg, &Msg))
+        {
+            TranslateMessage(&Msg);
+            DispatchMessageW(&Msg);
+        }
+    }
+}
+
 /* a subkey that cannot be changed is named, and the user continues or stops, as on Windows */
 static VOID WINAPI
 TreeResetProgress(LPWSTR pObjectName, DWORD Status, PPROG_INVOKE_SETTING pInvokeSetting,
                   PVOID Args, BOOL SecuritySet)
 {
-    BOOL *Cancelled = (BOOL *)Args;
+    TREE_PROGRESS *State = (TREE_PROGRESS *)Args;
     WCHAR Reason[256] = L"";
     LPCWSTR Texts[2];
 
     UNREFERENCED_PARAMETER(SecuritySet);
-    if (Status == ERROR_SUCCESS)
-        return;
-    Texts[0] = pObjectName ? pObjectName : L"";
-    Texts[1] = Reason;
-    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, Status, 0,
-                   Reason, ARRAY_SIZE(Reason), NULL);
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_SECURITY_APPLY_ERROR), GetActiveWindow(),
-                        TreeErrorProc, (LPARAM)Texts) != IDOK)
+    TreeProgressPump(State, pObjectName);
+    if (Status != ERROR_SUCCESS && !State->Cancelled)
     {
-        *pInvokeSetting = ProgressCancelOperation;
-        *Cancelled = TRUE;
+        Texts[0] = pObjectName ? pObjectName : L"";
+        Texts[1] = Reason;
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, Status, 0,
+                       Reason, ARRAY_SIZE(Reason), NULL);
+        if (DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_SECURITY_APPLY_ERROR),
+                            State->hDlg ? State->hDlg : State->hOwner,
+                            TreeErrorProc, (LPARAM)Texts) != IDOK)
+            State->Cancelled = TRUE;
     }
+    if (State->Cancelled)
+        *pInvokeSetting = ProgressCancelOperation;
 }
 
 /* SeTakeOwnershipPrivilege and SeRestorePrivilege for an owner change, on a copy of the
@@ -533,7 +604,7 @@ ISecurityInformation_fnSetSecurity(struct ISecurityInformation *this,
                                                PROTECTED_DACL_SECURITY_INFORMATION |
                                                UNPROTECTED_DACL_SECURITY_INFORMATION;
         SECURITY_INFORMATION TreeInformation = 0, KeyInformation;
-        BOOL Cancelled = FALSE;
+        TREE_PROGRESS State;
 
         if (RequestedInformation & SI_RESET_DACL_TREE)
             TreeInformation |= SecurityInformation & DaclParts;
@@ -554,6 +625,10 @@ ISecurityInformation_fnSetSecurity(struct ISecurityInformation *this,
         }
         if (ErrorCode == ERROR_SUCCESS && TreeInformation != 0)
         {
+            State.hOwner = GetActiveWindow();
+            State.hDlg = NULL;
+            State.Start = GetTickCount();
+            State.Cancelled = FALSE;
             ErrorCode = TreeResetNamedSecurityInfoW(obj->szRegKey,
                                                     SE_REGISTRY_KEY,
                                                     TreeInformation,
@@ -563,9 +638,15 @@ ISecurityInformation_fnSetSecurity(struct ISecurityInformation *this,
                                                     NULL,
                                                     FALSE,
                                                     TreeResetProgress,
-                                                    ProgressInvokeOnError,
-                                                    &Cancelled);
-            if (Cancelled)
+                                                    ProgressInvokeEveryObject,
+                                                    &State);
+            if (State.hDlg)
+            {
+                if (State.hOwner)
+                    EnableWindow(State.hOwner, TRUE);
+                DestroyWindow(State.hDlg);
+            }
+            if (State.Cancelled)
                 ErrorCode = ERROR_CANCELLED;
         }
     }
