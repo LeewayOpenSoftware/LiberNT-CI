@@ -287,7 +287,8 @@ BOOL CControlPanelEnum::CreateCPanelEnumList(DWORD dwFlags)
 
                 if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
                     wcscpy(p, wfd.cFileName);
-                    if (wcscmp(wfd.cFileName, L"ncpa.cpl"))
+                    /* ncpa.cpl has its own item; the Add Hardware wizard is no list item (Devices and Printers) */
+                    if (wcscmp(wfd.cFileName, L"ncpa.cpl") && wcsicmp(wfd.cFileName, L"hdwwiz.cpl"))
                         RegisterCPanelApp(szPath);
                 }
             } while(FindNextFileW(hFile, &wfd));

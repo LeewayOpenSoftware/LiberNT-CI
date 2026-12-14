@@ -801,7 +801,7 @@ BEGIN
     IDS_MYCOMPUTER "Mi equipo"
     IDS_RECYCLEBIN_FOLDER_NAME "Papelera"
     IDS_CONTROLPANEL "Panel de control"
-    IDS_ADMINISTRATIVETOOLS "Herramientas administrativas"
+    IDS_ADMINISTRATIVETOOLS "Herramientas de Windows"
 
     /* special folders descriptions */
     IDS_ADMINISTRATIVETOOLS_DESCRIPTION "Configuraciones administrativas para su computadora."
@@ -980,7 +980,7 @@ BEGIN
     FCIDM_SHVIEW_NEW "N&uevo" /* A menu item with an ampersand */
     FCIDM_SHVIEW_NEWFOLDER "Nueva &carpeta"
     FCIDM_SHVIEW_NEWLINK "Nuevo &acceso directo"
-    IDS_FOLDER_OPTIONS "Opciones de carpeta"
+    IDS_FOLDER_OPTIONS "Opciones del Explorador de archivos"
     IDS_TASKBAR_OPTIONS "Taskbar and Start Menu"
     IDS_TASKBAR_OPTIONS_INFOTIP "Customize the Start Menu and the taskbar, such as the types of items to be displayed and how they should appear."
     IDS_RECYCLEBIN_LOCATION "Ubicación de la Papelera"

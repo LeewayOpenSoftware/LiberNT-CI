@@ -52,7 +52,6 @@ HKLM
 								'{A3DD4F92-658A-410F-84FD-6FBBBEF2FFFE}' = s 'Internet Options'
 								'{40419485-C444-4567-851A-2DD7BFA1684D}' = s 'Phone and Modem'
 								'{74246bfc-4c96-11d0-abef-0020af6b0b7a}' = s 'Device Manager'
-								'{7A979262-40CE-46ff-AEEE-7884AC3B6136}' = s 'Add Hardware'
 								'{9FE63AFD-59CF-4419-9775-ABCC3849F861}' = s 'Recovery'
 								'{17cd9488-1228-4b2f-88ce-4298e93e0966}' = s 'Default Programs'
 								'{A8A91A66-3A7D-4424-8D24-04E180695C7A}' = s 'Devices and Printers'
