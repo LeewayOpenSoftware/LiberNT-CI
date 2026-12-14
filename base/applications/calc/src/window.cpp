@@ -264,12 +264,19 @@ class Window {
     }
     // An empty expression line shows no caret, as in Windows Calculator. The edit shows its caret again on its own (focus,
     // font, selection, mouse), so the state is read back each time instead of assuming an earlier hide still holds.
+    // An empty Standard/Scientific line has no caret at all: edit.c re-shows a hidden one, a destroyed one cannot be.
     void caret(HWND w,bool focused){
         GUITHREADINFO g{sizeof(g)};
-        if(!focused||!GetGUIThreadInfo(GetCurrentThreadId(),&g)||g.hwndCaret!=w)return;
-        const bool visible=(g.flags&GUI_CARETBLINKING)!=0,hide=(mode==Standard||mode==Scientific)&&GetWindowTextLengthW(w)==0;
-        if(hide&&visible)HideCaret(w);
-        else if(!hide&&!visible)ShowCaret(w);
+        if(!focused||!GetGUIThreadInfo(GetCurrentThreadId(),&g))return;
+        const bool hide=(mode==Standard||mode==Scientific)&&GetWindowTextLengthW(w)==0,ours=g.hwndCaret==w;
+        if(hide){if(ours)DestroyCaret();return;}
+        if(ours)return;
+        UINT width=1;SystemParametersInfoW(SPI_GETCARETWIDTH,0,&width,0);
+        TEXTMETRICW tm{};HDC dc=GetDC(w);
+        if(dc){HGDIOBJ old=SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(w,WM_GETFONT,0,0)));GetTextMetricsW(dc,&tm);SelectObject(dc,old);ReleaseDC(w,dc);}
+        if(!CreateCaret(w,nullptr,int(width),tm.tmHeight>0?tm.tmHeight:MulDiv(16,dpi,96)))return;
+        DWORD a=0,b=0;SendMessageW(w,EM_GETSEL,reinterpret_cast<WPARAM>(&a),reinterpret_cast<LPARAM>(&b));
+        SendMessageW(w,EM_SETSEL,a,b);ShowCaret(w);
     }
     static LRESULT CALLBACK editProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
         auto self=reinterpret_cast<Window*>(data);
