@@ -2044,7 +2044,10 @@ static inline void LISTVIEW_InvalidateItem(const LISTVIEW_INFO *infoPtr, INT nIt
     if (infoPtr->uView == LV_VIEW_DETAILS && (infoPtr->dwLvExStyle & LVS_EX_FULLROWSELECT))
         rcBox.left -= REPORT_MARGINX;
     if (infoPtr->uView == LV_VIEW_DETAILS)
+    {
+        rcBox.top -= infoPtr->nRowBandExtend;
         rcBox.bottom += infoPtr->nRowBandExtend;
+    }
     LISTVIEW_InvalidateRect(infoPtr, &rcBox);
 }
 
