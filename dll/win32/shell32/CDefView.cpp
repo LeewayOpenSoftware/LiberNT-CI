@@ -2120,6 +2120,7 @@ void CDefView::UpdateDetailsMetrics(BOOL bForce)
     m_ListView.SendMessageW(LVM_OROSI_SETREPORTTOPGAP, MulDiv(dwCompact ? 6 : 4, dpi, 96), 0);
     m_ListView.SendMessageW(LVM_OROSI_SETROWBANDINSET, dwCompact ? 0 : MulDiv(2, dpi, 96), dwCompact ? MulDiv(1, dpi, 96) : 0);
     m_ListView.SendMessageW(LVM_OROSI_SETREPORTLEFTGAP, MulDiv(12, dpi, 96), 0);
+    m_ListView.SendMessageW(LVM_OROSI_SETREPORTICONINSET, MulDiv(2, dpi, 96), MulDiv(2, dpi, 96));
     m_ListView.SendMessageW(LVM_OROSI_SETFOCUSFRAME, TRUE, 0);
 }
 
