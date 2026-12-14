@@ -99,6 +99,8 @@
 #define IDS_GROUP_SYMBOLS     60222
 /* Choose Details (the More... entry of the Group by and column header menus) */
 #define IDS_CHOOSEDETAILS_MORE 60230
+#define IDS_INFOTIP_FOLDERS    60231
+#define IDS_INFOTIP_FILES      60232
 #define IDS_VIEW_SMALL   25
 #define IDS_VIEW_LIST    26
 #define IDS_VIEW_DETAILS 27

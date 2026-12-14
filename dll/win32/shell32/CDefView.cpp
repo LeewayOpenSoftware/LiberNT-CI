@@ -559,6 +559,9 @@ private:
     BOOL BuildPropSortCache();
     void FreePropSortCache();
     const DEFVIEW_PROPSORTITEM *FindPropSortItem(PCUITEMID_CHILD pidl) const;
+    BOOL GetFsStorageValue(LPCWSTR FolderPath, PCUITEMID_CHILD pidl, const PROPERTYKEY &Key, PROPVARIANT *pValue);
+    void ReapplySortAfterColumnChange(HRESULT SortFoldCol);
+    BOOL ComposeFolderInfoTip(PCUITEMID_CHILD pidl, LPWSTR Text, UINT cchText);
     void GetColumnMenuOrder(UINT *order, UINT *pcount);
     HRESULT _DoFolderViewCB(UINT uMsg, WPARAM wParam, LPARAM lParam);
     HRESULT _GetSnapToGrid();
@@ -2319,8 +2322,9 @@ HRESULT CDefView::LoadColumns(SIZE_T *pColList, UINT ColListCount)
         hr = LoadColumn(foldCol, listCol, insert, width);
         if (FAILED(hr))
         {
-            if (!pColList)
-                hr = S_OK; // No more items, we are done
+            if (pColList)
+                continue; // a saved column the folder no longer has (a property whose description is gone): the rest still load
+            hr = S_OK; // No more items, we are done
             break;
         }
         ++newColCount;
@@ -2507,6 +2511,9 @@ BOOL CDefView::BuildPropSortCache()
     m_PropSort = (DEFVIEW_PROPSORTITEM *)LocalAlloc(LPTR, count * sizeof(DEFVIEW_PROPSORTITEM));
     if (!m_PropSort)
         return FALSE;
+    WCHAR folderPath[MAX_PATH];
+    if (!m_pidlParent || !SHGetPathFromIDListW(m_pidlParent, folderPath))
+        folderPath[0] = UNICODE_NULL;
     for (int i = 0; i < count; ++i)
     {
         DEFVIEW_PROPSORTITEM &item = m_PropSort[m_PropSortCount];
@@ -2517,9 +2524,24 @@ BOOL CDefView::BuildPropSortCache()
         PropVariantInit(&item.Value);
         SFGAOF attrs = SFGAO_FOLDER;
         item.Folder = SUCCEEDED(m_pSFParent->GetAttributesOf(1, &pidl, &attrs)) && (attrs & SFGAO_FOLDER);
-        CComPtr<IPropertyStore> pStore;
-        if (SUCCEEDED(GetItemPropertyStore(pidl, &pStore)))
-            pStore->GetValue(*key, &item.Value);
+        // The value: from the file for the storage dates/size/attributes, else from the folder
+        // (GetDetailsEx), and only then from the item's property store, the slow path
+        VARIANT var;
+        VariantInit(&var);
+        if (GetFsStorageValue(folderPath, pidl, *key, &item.Value))
+        {
+        }
+        else if (m_pSF2Parent && SUCCEEDED(m_pSF2Parent->GetDetailsEx(pidl, reinterpret_cast<const SHCOLUMNID *>(key), &var)))
+        {
+            VariantToPropVariant(&var, &item.Value);
+            VariantClear(&var);
+        }
+        else
+        {
+            CComPtr<IPropertyStore> pStore;
+            if (SUCCEEDED(GetItemPropertyStore(pidl, &pStore)))
+                pStore->GetValue(*key, &item.Value);
+        }
         ++m_PropSortCount;
     }
     qsort(m_PropSort, m_PropSortCount, sizeof(DEFVIEW_PROPSORTITEM), ComparePropSortItems);
@@ -2953,6 +2975,223 @@ void CDefView::GetColumnMenuOrder(UINT *order, UINT *pcount)
             order[n++] = c;
     }
     *pcount = n;
+}
+
+// A file-system item's storage date/size/attribute value read from the file itself (one
+// GetFileAttributesEx), instead of building its property store
+BOOL CDefView::GetFsStorageValue(LPCWSTR FolderPath, PCUITEMID_CHILD pidl, const PROPERTYKEY &Key, PROPVARIANT *pValue)
+{
+    if (!FolderPath || !*FolderPath || Key.fmtid != FMTID_Storage)
+        return FALSE;
+    switch (Key.pid)
+    {
+        case PID_STG_SIZE:
+        case PID_STG_ATTRIBUTES:
+        case PID_STG_WRITETIME:
+        case PID_STG_CREATETIME:
+        case PID_STG_ACCESSTIME:
+            break;
+        default:
+            return FALSE;
+    }
+    STRRET str;
+    WCHAR leaf[MAX_PATH], path[MAX_PATH];
+    if (FAILED(m_pSFParent->GetDisplayNameOf(pidl, SHGDN_FORPARSING | SHGDN_INFOLDER, &str)) ||
+        FAILED(StrRetToBufW(&str, pidl, leaf, _countof(leaf))) || !PathCombineW(path, FolderPath, leaf))
+        return FALSE;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad))
+        return FALSE;
+    switch (Key.pid)
+    {
+        case PID_STG_SIZE:
+            if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                return TRUE; // a folder has no size, like its Size cell
+            pValue->vt = VT_UI8;
+            pValue->uhVal.QuadPart = ((ULONGLONG)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+            return TRUE;
+        case PID_STG_ATTRIBUTES:
+            pValue->vt = VT_UI4;
+            pValue->ulVal = fad.dwFileAttributes;
+            return TRUE;
+        case PID_STG_WRITETIME:
+            pValue->vt = VT_FILETIME;
+            pValue->filetime = fad.ftLastWriteTime;
+            return TRUE;
+        case PID_STG_CREATETIME:
+            pValue->vt = VT_FILETIME;
+            pValue->filetime = fad.ftCreationTime;
+            return TRUE;
+        default:
+            pValue->vt = VT_FILETIME;
+            pValue->filetime = fad.ftLastAccessTime;
+            return TRUE;
+    }
+}
+
+// After the column set changed: keep sorting on the same folder column while it is shown,
+// else by Name ascending like Windows
+void CDefView::ReapplySortAfterColumnChange(HRESULT SortFoldCol)
+{
+    if (m_sortInfo.ListColumn == LISTVIEW_SORT_INFO::UNSPECIFIEDCOLUMN)
+        return;
+    HRESULT listCol = SUCCEEDED(SortFoldCol) ? MapFolderColumnToListColumn((UINT)SortFoldCol) : E_FAIL;
+    if (SUCCEEDED(listCol))
+    {
+        m_sortInfo.ListColumn = (int)listCol;
+    }
+    else
+    {
+        m_sortInfo.ListColumn = 0;
+        m_sortInfo.Direction = 1;
+    }
+    _Sort(-1);
+}
+
+/* The Windows 11 tip of a file-system folder: Date created, the size of its contents, the first
+   subfolders and files. The W11 26100 reference (comctl32-ownerdata/w11-infotip-ref it-03) lists
+   eight names and then ", ..."; the size walk is bounded and a cut walk drops the Size row. */
+#define FOLDERTIP_NAMES   8
+#define FOLDERTIP_LINE    64
+#define FOLDERTIP_ENTRIES 4000
+#define FOLDERTIP_MS      200
+#define FOLDERTIP_DEPTH   32
+
+struct FOLDERTIP_WALK
+{
+    ULONGLONG Size;
+    UINT Entries;
+    DWORD Start;
+    BOOL Cut;
+    WCHAR Folders[FOLDERTIP_LINE + MAX_PATH], Files[FOLDERTIP_LINE + MAX_PATH];
+    UINT nFolders, nFiles;
+    BOOL moreFolders, moreFiles;
+};
+
+static void FolderTipAddName(LPWSTR list, UINT cch, UINT &n, BOOL &more, LPCWSTR name)
+{
+    if (n >= FOLDERTIP_NAMES || (n && lstrlenW(list) + lstrlenW(name) + 2 > FOLDERTIP_LINE))
+    {
+        more = TRUE;
+        return;
+    }
+    if (n)
+        StringCchCatW(list, cch, L", ");
+    StringCchCatW(list, cch, name);
+    ++n;
+}
+
+static void FolderTipWalk(LPCWSTR Dir, FOLDERTIP_WALK &w, UINT depth)
+{
+    WCHAR spec[MAX_PATH];
+    if (depth > FOLDERTIP_DEPTH || !PathCombineW(spec, Dir, L"*"))
+    {
+        w.Cut = TRUE;
+        return;
+    }
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(spec, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        if (fd.cFileName[0] == L'.' && (!fd.cFileName[1] || (fd.cFileName[1] == L'.' && !fd.cFileName[2])))
+            continue;
+        if (++w.Entries > FOLDERTIP_ENTRIES || GetTickCount() - w.Start > FOLDERTIP_MS)
+        {
+            w.Cut = TRUE;
+            break;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (depth == 0)
+                FolderTipAddName(w.Folders, _countof(w.Folders), w.nFolders, w.moreFolders, fd.cFileName);
+            WCHAR sub[MAX_PATH];
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && PathCombineW(sub, Dir, fd.cFileName))
+                FolderTipWalk(sub, w, depth + 1); // junctions are not followed: no loops
+        }
+        else
+        {
+            if (depth == 0)
+                FolderTipAddName(w.Files, _countof(w.Files), w.nFiles, w.moreFiles, fd.cFileName);
+            w.Size += ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        }
+    } while (!w.Cut && FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static void PropertyDisplayName(REFPROPERTYKEY key, LPCWSTR fallback, LPWSTR buf, UINT cch)
+{
+    CComPtr<IPropertyDescription> pDesc;
+    LPWSTR name = NULL;
+    if (SUCCEEDED(PSGetPropertyDescription(key, IID_PPV_ARG(IPropertyDescription, &pDesc))) &&
+        SUCCEEDED(pDesc->GetDisplayName(&name)) && name && *name)
+        StringCchCopyW(buf, cch, name);
+    else
+        StringCchCopyW(buf, cch, fallback);
+    CoTaskMemFree(name);
+}
+
+static void AppendTipRow(LPWSTR text, UINT cch, UINT &used, LPCWSTR label, LPCWSTR value)
+{
+    if (FAILED(StringCchPrintfW(text + used, cch - used, used ? L"\n%s: %s" : L"%s: %s", label, value)))
+        text[used] = UNICODE_NULL; // the row does not fit: keep the rows so far
+    else
+        used = lstrlenW(text);
+}
+
+BOOL CDefView::ComposeFolderInfoTip(PCUITEMID_CHILD pidl, LPWSTR Text, UINT cchText)
+{
+    const SFGAOF want = SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM;
+    if (GetItemAttributes(pidl, want) != (SFGAO_FOLDER | SFGAO_FILESYSTEM))
+        return FALSE; // a real directory, not a zip or another folder-like file
+    STRRET str;
+    WCHAR path[MAX_PATH];
+    if (FAILED(m_pSFParent->GetDisplayNameOf(pidl, SHGDN_FORPARSING, &str)) ||
+        FAILED(StrRetToBufW(&str, pidl, path, _countof(path))))
+        return FALSE;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad) || !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return FALSE;
+
+    FOLDERTIP_WALK *w = (FOLDERTIP_WALK *)LocalAlloc(LPTR, sizeof(*w));
+    if (!w)
+        return FALSE;
+    w->Start = GetTickCount();
+    FolderTipWalk(path, *w, 0);
+
+    WCHAR label[80], value[MAX_PATH];
+    UINT used = 0;
+    Text[0] = UNICODE_NULL;
+    if (SUCCEEDED(CFSFolder::FormatDateTime(fad.ftCreationTime, value, _countof(value))))
+    {
+        const PROPERTYKEY created = { FMTID_Storage, PID_STG_CREATETIME };
+        PropertyDisplayName(created, L"Date created", label, _countof(label));
+        AppendTipRow(Text, cchText, used, label, value);
+    }
+    if (!w->Cut)
+    {
+        const PROPERTYKEY size = { FMTID_Storage, PID_STG_SIZE };
+        StrFormatByteSizeW(w->Size, value, _countof(value));
+        PropertyDisplayName(size, L"Size", label, _countof(label));
+        AppendTipRow(Text, cchText, used, label, value);
+    }
+    if (w->nFolders)
+    {
+        if (w->moreFolders)
+            StringCchCatW(w->Folders, _countof(w->Folders), L", ...");
+        LoadGroupText(IDS_INFOTIP_FOLDERS, L"Folders", label, _countof(label));
+        AppendTipRow(Text, cchText, used, label, w->Folders);
+    }
+    if (w->nFiles)
+    {
+        if (w->moreFiles)
+            StringCchCatW(w->Files, _countof(w->Files), L", ...");
+        LoadGroupText(IDS_INFOTIP_FILES, L"Files", label, _countof(label));
+        AppendTipRow(Text, cchText, used, label, w->Files);
+    }
+    LocalFree(w);
+    return Text[0] != UNICODE_NULL;
 }
 
 SFGAOF CDefView::GetItemAttributes(PCUITEMID_CHILD pidl, UINT Query)
@@ -4377,10 +4616,7 @@ HRESULT CDefView::ShowChooseDetails()
                 LoadColumns(cols, n);
             LocalFree(cols);
         }
-        // Keep sorting on the same folder column while it is shown, else by the first column
-        HRESULT sortListCol = SUCCEEDED(sortFoldCol) ? MapFolderColumnToListColumn((UINT)sortFoldCol) : E_FAIL;
-        m_sortInfo.ListColumn = SUCCEEDED(sortListCol) ? (int)sortListCol : 0;
-        _Sort(-1); // the same column and direction, on the new column set
+        ReapplySortAfterColumnChange(sortFoldCol);
         SaveViewState();
     }
     LocalFree(entries);
@@ -4549,6 +4785,7 @@ LRESULT CDefView::DoColumnContextMenu(LPARAM lParam)
     UINT lastValidListCol = 0; // Keep track of where the new column should be inserted
     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
     HWND hWndHdr = ListView_GetHeader(m_ListView.m_hWnd);
+    HRESULT sortFoldCol = MapListColumnToFolderColumn(m_sortInfo.ListColumn); // before the column set changes
 
     if (lParam == ~0)
     {
@@ -4640,6 +4877,7 @@ LRESULT CDefView::DoColumnContextMenu(LPARAM lParam)
         {
             ListView_DeleteColumn(m_ListView.m_hWnd, listCol);
             ColumnListChanged();
+            ReapplySortAfterColumnChange(sortFoldCol);
         }
     }
     else if (idCmd >= idFirst && idCmd < idLast)
@@ -4656,6 +4894,7 @@ LRESULT CDefView::DoColumnContextMenu(LPARAM lParam)
             LoadColumn(foldCol, listCol, TRUE);
         }
         ColumnListChanged();
+        ReapplySortAfterColumnChange(sortFoldCol);
     }
     DestroyMenu(hMenu);
     return 0;
@@ -5519,8 +5758,10 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
                 static const DWORD pids[] = { PID_STG_STORAGETYPE, PID_STG_SIZE, PID_STG_WRITETIME }; // W11 order
                 WCHAR composed[INFOTIPSIZE];
                 UINT used = 0;
-                BOOL full = FALSE;
-                composed[0] = UNICODE_NULL;
+                // A file-system folder gets the W11 folder tip instead (Date created, Size, Folders, Files)
+                BOOL full = ComposeFolderInfoTip(pidl, composed, _countof(composed));
+                if (!full)
+                    composed[0] = UNICODE_NULL;
                 for (UINT k = 0; k < _countof(pids) && m_pSF2Parent && !full; ++k)
                 {
                     for (UINT foldCol = 0; foldCol < 64; ++foldCol)
@@ -7288,7 +7529,14 @@ HRESULT STDMETHODCALLTYPE CDefView::SetSortColumns(const SORTCOLUMN *columns, in
 
     hr = FindListColumnByKey(columns[0].propkey, &ListCol);
     if (FAILED(hr))
-        return hr;
+    {
+        // Not a folder column: a shown property-store column with that key
+        int propCol = FindPropColumn(columns[0].propkey);
+        hr = propCol >= 0 ? MapFolderColumnToListColumn((UINT)propCol) : E_INVALIDARG;
+        if (FAILED(hr))
+            return hr;
+        ListCol = (int)hr;
+    }
 
     if (!_Sort(ListCol))
         return E_FAIL;
@@ -7307,11 +7555,25 @@ HRESULT STDMETHODCALLTYPE CDefView::GetSortColumns(SORTCOLUMN *columns, int coun
     if (m_sortInfo.ListColumn == LISTVIEW_SORT_INFO::UNSPECIFIEDCOLUMN || !m_pSF2Parent)
         return E_FAIL;
 
-    hr = m_pSF2Parent->MapColumnToSCID(MapListColumnToFolderColumn(m_sortInfo.ListColumn), &scid);
-    if (FAILED(hr))
-        return hr;
-    columns[0].propkey.fmtid = scid.fmtid;
-    columns[0].propkey.pid = scid.pid;
+    HRESULT foldCol = MapListColumnToFolderColumn(m_sortInfo.ListColumn);
+    if (FAILED(foldCol))
+        return foldCol;
+    if (IsPropColumn((UINT)foldCol))
+    {
+        // A property-store column: its key is the table's, the folder does not know it
+        const PROPERTYKEY *key = PropColumnKey((UINT)foldCol);
+        if (!key)
+            return E_FAIL;
+        columns[0].propkey = *key;
+    }
+    else
+    {
+        hr = m_pSF2Parent->MapColumnToSCID((UINT)foldCol, &scid);
+        if (FAILED(hr))
+            return hr;
+        columns[0].propkey.fmtid = scid.fmtid;
+        columns[0].propkey.pid = scid.pid;
+    }
     columns[0].direction = (m_sortInfo.Direction < 0) ? SORT_DESCENDING : SORT_ASCENDING;
     return S_OK;
 }

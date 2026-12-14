@@ -147,12 +147,12 @@ static void SetSelectedShown(HWND hwnd, CHOOSEDETAILS_STATE *State, BOOL Shown)
     UpdateButtons(hwnd, State);
 }
 
-static void ReadBack(CHOOSEDETAILS_STATE *State)
+static BOOL ReadBack(CHOOSEDETAILS_STATE *State)
 {
     UINT count = (UINT)ListView_GetItemCount(State->List);
     CHOOSEDETAILS_ENTRY *ordered = (CHOOSEDETAILS_ENTRY *)LocalAlloc(LPTR, sizeof(*ordered) * State->Count);
     if (!ordered)
-        return;
+        return FALSE;
     UINT n = 0;
     for (UINT i = 0; i < count && n < State->Count; i++)
     {
@@ -167,6 +167,7 @@ static void ReadBack(CHOOSEDETAILS_STATE *State)
     }
     memcpy(State->Entries, ordered, sizeof(*ordered) * n);
     LocalFree(ordered);
+    return TRUE;
 }
 
 static INT_PTR CALLBACK ChooseDetailsDlgProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -338,8 +339,8 @@ static INT_PTR CALLBACK ChooseDetailsDlgProc(HWND hwnd, UINT uMsg, WPARAM wParam
                     }
                     return TRUE;
                 case IDOK:
-                    ReadBack(State);
-                    EndDialog(hwnd, IDOK);
+                    // Nothing applies when the result cannot be read back: the caller sees a failure, not stale entries
+                    EndDialog(hwnd, ReadBack(State) ? IDOK : IDABORT);
                     return TRUE;
                 case IDCANCEL:
                     EndDialog(hwnd, IDCANCEL);
@@ -359,6 +360,8 @@ HRESULT SHELL_ChooseDetailsDialog(HWND hwndOwner, CHOOSEDETAILS_ENTRY *Entries, 
         return S_OK;
     if (result == IDCANCEL)
         return S_FALSE;
+    if (result == IDABORT)
+        return E_OUTOFMEMORY; // OK pressed, the entries could not be read back
     ERR("Choose Details dialog failed, error %lu\n", GetLastError());
     return E_FAIL;
 }
