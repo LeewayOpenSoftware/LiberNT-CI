@@ -223,8 +223,8 @@ TOOLTIPS_InitSystemSettings (TOOLTIPS_INFO *infoPtr)
 /* Win11: a tooltip follows a dark owner, or a dark root window of its tool (the taskbar), and is drawn
    with the dark tooltip colors unless the application chose its own colors. The control themes are
    light unless a control asks for a dark class, so the dark tooltip is drawn directly. */
-#define TOOLTIPS_DARK_BK   RGB(43, 43, 43)
-#define TOOLTIPS_DARK_TEXT RGB(255, 255, 255)
+#define TOOLTIPS_DARK_BK   RGB(33, 33, 33)
+#define TOOLTIPS_DARK_TEXT RGB(120, 120, 120)
 
 static BOOL
 TOOLTIPS_IsDark (const TOOLTIPS_INFO *infoPtr)
@@ -249,7 +249,7 @@ TOOLTIPS_IsDark (const TOOLTIPS_INFO *infoPtr)
 #define TOOLTIPS_LIGHT_BK     RGB(249, 249, 249)
 #define TOOLTIPS_LIGHT_TEXT   RGB(87, 87, 87)
 #define TOOLTIPS_LIGHT_BORDER RGB(229, 229, 229)
-#define TOOLTIPS_DARK_BORDER  RGB(67, 67, 67)
+#define TOOLTIPS_DARK_BORDER  RGB(64, 64, 64)
 #define TOOLTIPS_CORNER       6 /* ellipse diameter: 3px radius */
 
 static BOOL
