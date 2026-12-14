@@ -20,4 +20,23 @@ set(OROSI_C23_MODULES
 
 # Test modules: set to C23 only where the build has them as targets
 set(OROSI_C23_TEST_MODULES
+    cppstl17_apitest
+    cryptdlg_apitest
+    dciman32_apitest
+    dxcore_apitest
+    empty_dll
+    fontext_apitest
+    interop_unittest
+    kernel32_appinit
+    ldrlock_child
+    ldrlock_dll
+    lntdrv_unittest
+    orostor_apitest
+    pathcch_dyn2_unittest
+    pathcch_unittest
+    shdocvw_apitest
+    shlwapi_resource_dll
+    terminal_unittest
+    wrl_apitest
+    zipfldr_apitest
 )

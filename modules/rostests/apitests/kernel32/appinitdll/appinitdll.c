@@ -13,10 +13,8 @@ WINAPI
 DllMain(
     _In_ HINSTANCE Instance,
     _In_ DWORD Reason,
-    _In_ PVOID Reserved)
+    [[maybe_unused]] _In_ PVOID Reserved)
 {
-    UNREFERENCED_PARAMETER(Reserved);
-
     if (Reason == DLL_PROCESS_ATTACH)
         DisableThreadLibraryCalls(Instance);
     return TRUE;
