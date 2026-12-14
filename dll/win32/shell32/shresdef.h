@@ -721,11 +721,15 @@
 #define IDD_MIXED_CONTENT1       34
 #define IDD_MIXED_CONTENT2       35
 #define IDD_SECURITY_APPLY_ERROR 1020
+#define IDD_SECURITY_APPLY_PROGRESS 1021
 
 /* Error Applying Security */
 #define IDC_SECERR_ICON                     14200
 #define IDC_SECERR_PATH                     14201
 #define IDC_SECERR_REASON                   14202
+
+/* Security progress */
+#define IDC_SECPROG_PATH                    14203
 
 /* Icons */
 #define IDI_SHELL_DOCUMENT           1
