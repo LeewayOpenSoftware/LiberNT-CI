@@ -80,6 +80,7 @@ private:
     int m_focus;
     PWHIT m_hits[PW_MAX_HITS];
     int m_hitCount;
+    BOOL m_pane;   /* drawing the left task pane: plain text at rest, underlined link colour on hover */
     PWPLAN m_plans[PW_MAX_PLANS];
     int m_planCount;
     BOOL m_showMore;
@@ -202,6 +203,12 @@ private:
         SelectObject(hdc, m_fontLink);
         int tw = TextW(hdc, t), h = S(16);
         COLORREF c = (m_hitCount == m_hot) ? GetSysColor(COLOR_HIGHLIGHT) : GetSysColor(COLOR_HOTLIGHT);
+        if (m_pane)
+        {
+            BOOL hot = (m_hitCount == m_hot);
+            SelectObject(hdc, hot ? m_fontLink : m_fontText);
+            c = GetSysColor(hot ? COLOR_HOTLIGHT : COLOR_WINDOWTEXT);
+        }
         Text(hdc, t, x, y, c);
         if (m_hitCount == m_focus && GetFocus() == m_hWnd)
         {
@@ -277,6 +284,7 @@ private:
         m_hitCount = 0;
 
         /* left task pane */
+        m_pane = TRUE;
         int ly = S(20);
         SelectObject(hdc, m_fontText);
         Link(hdc, PwText(L"Control Panel Home", L"Inicio del Panel de control"), S(14), ly, PWACT_HOME, 0);
@@ -294,6 +302,8 @@ private:
         ly += S(24);
         Link(hdc, PwText(L"Change when the computer sleeps", L"Cambiar cu\x00E1ndo se suspende el equipo"),
              S(14), ly, PWACT_SLEEP, 0);
+
+        m_pane = FALSE;
 
         /* title */
         SelectObject(hdc, m_fontTitle);
