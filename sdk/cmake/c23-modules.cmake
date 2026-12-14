@@ -5,4 +5,5 @@ set(OROSI_C23_MODULES
     leewaydisp
     main
     mmsys
+    powercfg
 )
