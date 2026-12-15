@@ -537,15 +537,31 @@ TOOLTIPS_Refresh (const TOOLTIPS_INFO *infoPtr, HDC hdc)
 #ifdef __REACTOS__
     if (TOOLTIPS_IsDark(infoPtr) || TOOLTIPS_IsModern(infoPtr, dwStyle))
     {
-        RECT rcAll;
-        HPEN hPen = CreatePen(PS_SOLID, 1, TOOLTIPS_IsDark(infoPtr) ? TOOLTIPS_DARK_BORDER : TOOLTIPS_LIGHT_BORDER);
-        HGDIOBJ hOldPen = SelectObject(hdc, hPen), hOldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        /* fill and outline come from the window region, so no corner pixel is left to another rasterizer */
+        const BOOL dark = TOOLTIPS_IsDark(infoPtr);
+        HRGN hWndRgn = CreateRectRgn(0, 0, 0, 0);
+        HBRUSH hFill = CreateSolidBrush(dark ? TOOLTIPS_DARK_BK : TOOLTIPS_LIGHT_BK);
+        HBRUSH hEdge = CreateSolidBrush(dark ? TOOLTIPS_DARK_BORDER : TOOLTIPS_LIGHT_BORDER);
 
-        GetClientRect(infoPtr->hwndSelf, &rcAll);
-        RoundRect(hdc, rcAll.left, rcAll.top, rcAll.right, rcAll.bottom, TOOLTIPS_CORNER, TOOLTIPS_CORNER);
-        SelectObject(hdc, hOldBrush);
-        SelectObject(hdc, hOldPen);
-        DeleteObject(hPen);
+        if (hWndRgn && GetWindowRgn(infoPtr->hwndSelf, hWndRgn) != ERROR)
+        {
+            FillRgn(hdc, hWndRgn, hFill);
+            FrameRgn(hdc, hWndRgn, hEdge, 1, 1);
+        }
+        else
+        {
+            RECT rcAll;
+            HGDIOBJ hOldPen = SelectObject(hdc, CreatePen(PS_SOLID, 1, dark ? TOOLTIPS_DARK_BORDER : TOOLTIPS_LIGHT_BORDER));
+            HGDIOBJ hOldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+
+            GetClientRect(infoPtr->hwndSelf, &rcAll);
+            RoundRect(hdc, rcAll.left, rcAll.top, rcAll.right, rcAll.bottom, TOOLTIPS_CORNER, TOOLTIPS_CORNER);
+            SelectObject(hdc, hOldBrush);
+            DeleteObject(SelectObject(hdc, hOldPen));
+        }
+        if (hWndRgn) DeleteObject(hWndRgn);
+        DeleteObject(hFill);
+        DeleteObject(hEdge);
     }
 #endif
 
