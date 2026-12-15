@@ -885,9 +885,19 @@ HRESULT ExecuteChange(const ChangeRequest &r, DiskIdentity *rekeyed)
     if (FAILED(hr))
         return hr;
     DRIVE_LAYOUT_INFORMATION_EX *l = (DRIVE_LAYOUT_INFORMATION_EX *)buf.data();
-    /* room for one more GPT entry */
-    buf.resize(buf.size() + sizeof(PARTITION_INFORMATION_EX));
+    /* room for one more GPT entry, or the four MBR slots */
+    buf.resize(buf.size() + 4 * sizeof(PARTITION_INFORMATION_EX));
     l = (DRIVE_LAYOUT_INFORMATION_EX *)buf.data();
+    if (r.Kind == ChangeKind::CreateVolume && l->PartitionStyle == PARTITION_STYLE_MBR && l->PartitionCount < 4)
+    {
+        /* a blank MBR disk reports fewer than four entries: pad with unused slots so one can be taken */
+        for (ULONG i = l->PartitionCount; i < 4; i++)
+        {
+            ZeroMemory(&l->PartitionEntry[i], sizeof(l->PartitionEntry[i]));
+            l->PartitionEntry[i].PartitionStyle = PARTITION_STYLE_MBR;
+        }
+        l->PartitionCount = 4;
+    }
 
     if (r.Kind == ChangeKind::DeletePartition)
     {
