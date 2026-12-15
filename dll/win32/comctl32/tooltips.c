@@ -1036,6 +1036,16 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
     }
 #endif // __REACTOS__
 
+#ifdef __REACTOS__
+    {
+        /* the rounded client border is the only frame of a Win11 tooltip; WS_BORDER would add a square one */
+        LONG wndStyle = GetWindowLongW(infoPtr->hwndSelf, GWL_STYLE);
+        LONG want = (!(style & TTS_BALLOON) && (TOOLTIPS_IsDark(infoPtr) || TOOLTIPS_IsModern(infoPtr, style))) ?
+                    (wndStyle & ~WS_BORDER) : (style & TTS_BALLOON ? (wndStyle & ~WS_BORDER) : (wndStyle | WS_BORDER));
+        if (want != wndStyle)
+            SetWindowLongW(infoPtr->hwndSelf, GWL_STYLE, want);
+    }
+#endif
     AdjustWindowRectEx (&rect, GetWindowLongW (infoPtr->hwndSelf, GWL_STYLE),
 			FALSE, GetWindowLongW (infoPtr->hwndSelf, GWL_EXSTYLE));
 
@@ -1107,7 +1117,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
 #ifdef __REACTOS__
     if (!(style & TTS_BALLOON) && (TOOLTIPS_IsDark(infoPtr) || TOOLTIPS_IsModern(infoPtr, style)))
     {
-        /* rounded corners of the Win11 tooltip; the drop shadow comes from the class style */
+        /* rounded corners of the Win11 tooltip */
         SetWindowRgn(infoPtr->hwndSelf,
                      CreateRoundRectRgn(0, 0, rect.right - rect.left + 1, rect.bottom - rect.top + 1, TOOLTIPS_CORNER, TOOLTIPS_CORNER),
                      FALSE);
@@ -1116,7 +1126,11 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
         SetWindowRgn(infoPtr->hwndSelf, NULL, FALSE);
 #endif
     SetWindowPos (infoPtr->hwndSelf, NULL, rect.left, rect.top,
-        rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE
+#ifdef __REACTOS__
+        | SWP_FRAMECHANGED
+#endif
+        );
 
     hdr.hwndFrom = infoPtr->hwndSelf;
     hdr.idFrom = toolPtr->uId;
@@ -2675,7 +2689,7 @@ TOOLTIPS_Register (void)
 
     ZeroMemory (&wndClass, sizeof(WNDCLASSW));
 #ifdef __REACTOS__
-    wndClass.style         = CS_GLOBALCLASS | CS_DBLCLKS | CS_SAVEBITS | CS_DROPSHADOW;
+    wndClass.style         = CS_GLOBALCLASS | CS_DBLCLKS | CS_SAVEBITS;
 #else
     wndClass.style         = CS_GLOBALCLASS | CS_DBLCLKS | CS_SAVEBITS;
 #endif
