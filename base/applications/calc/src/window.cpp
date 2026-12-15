@@ -118,6 +118,8 @@ class Window {
         if(!a||!b||!c){if(c)DeleteObject(c);if(a)DeleteObject(a);if(b)DeleteObject(b);throw std::bad_alloc();}
         for(HWND c=GetWindow(h,GW_CHILD);c;c=GetWindow(c,GW_HWNDNEXT))
             SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetDlgCtrlID(c)==Result?b:a),TRUE);
+        // The right-aligned line would clip the caret at its end against the client edge.
+        msg(Expr,EM_SETMARGINS,EC_RIGHTMARGIN,MAKELPARAM(0,MulDiv(2,dpi,96)));
         if(ui)DeleteObject(ui);if(display)DeleteObject(display);if(digits)DeleteObject(digits);ui=a;display=b;digits=c;
     }
     bool loadMaterial(COLORREF& fill,int& opacity)const{
@@ -260,12 +262,21 @@ class Window {
         }
         loadSettings();fonts();theme();created=true;configure();SetFocus(get(Expr));msg(Expr,EM_SETSEL,-1,-1);
     }
-    bool caretHidden=false;
+    // An empty expression line shows no caret, as in Windows Calculator. The edit shows its caret again on its own (focus,
+    // font, selection, mouse), so the state is read back each time instead of assuming an earlier hide still holds.
+    // An empty Standard/Scientific line has no caret at all: edit.c re-shows a hidden one, a destroyed one cannot be.
     void caret(HWND w,bool focused){
-        if(!focused)caretHidden=false; // the caret is destroyed with the focus
-        const bool hide=focused&&(mode==Standard||mode==Scientific)&&GetWindowTextLengthW(w)==0;
-        if(hide&&!caretHidden){HideCaret(w);caretHidden=true;}
-        else if(!hide&&caretHidden){ShowCaret(w);caretHidden=false;}
+        GUITHREADINFO g{sizeof(g)};
+        if(!focused||!GetGUIThreadInfo(GetCurrentThreadId(),&g))return;
+        const bool hide=(mode==Standard||mode==Scientific)&&GetWindowTextLengthW(w)==0,ours=g.hwndCaret==w;
+        if(hide){if(ours)DestroyCaret();return;}
+        if(ours)return;
+        UINT width=1;SystemParametersInfoW(SPI_GETCARETWIDTH,0,&width,0);
+        TEXTMETRICW tm{};HDC dc=GetDC(w);
+        if(dc){HGDIOBJ old=SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(w,WM_GETFONT,0,0)));GetTextMetricsW(dc,&tm);SelectObject(dc,old);ReleaseDC(w,dc);}
+        if(!CreateCaret(w,nullptr,int(width),tm.tmHeight>0?tm.tmHeight:MulDiv(16,dpi,96)))return;
+        DWORD a=0,b=0;SendMessageW(w,EM_GETSEL,reinterpret_cast<WPARAM>(&a),reinterpret_cast<LPARAM>(&b));
+        SendMessageW(w,EM_SETSEL,a,b);ShowCaret(w);
     }
     static LRESULT CALLBACK editProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
         auto self=reinterpret_cast<Window*>(data);
@@ -278,8 +289,12 @@ class Window {
         if(m==WM_CHAR&&self->done&&((wp>='0'&&wp<='9')||wp=='.'||wp=='('))
             SendMessageW(w,EM_SETSEL,0,-1);
         auto r=DefSubclassProc(w,m,wp,lp);
-        if(m==WM_SETFOCUS||m==WM_KILLFOCUS||m==WM_SETTEXT||m==WM_CHAR||m==WM_KEYDOWN||m==WM_PASTE||m==WM_CUT||m==WM_CLEAR||m==WM_UNDO||m==EM_REPLACESEL)
-            self->caret(w,m!=WM_KILLFOCUS&&GetFocus()==w); // an empty expression line shows no caret, as in Windows Calculator
+        switch(m){
+            case WM_SETFOCUS:case WM_SETTEXT:case WM_CHAR:case WM_KEYDOWN:case WM_PASTE:case WM_CUT:case WM_CLEAR:case WM_UNDO:case EM_REPLACESEL:
+            case WM_SETFONT:case EM_SETSEL:case EM_SETMARGINS:case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_LBUTTONDBLCLK:case WM_SIZE:
+                self->caret(w,GetFocus()==w);break;
+            default:break;
+        }
         return r;
     }
     static LRESULT CALLBACK graphProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
