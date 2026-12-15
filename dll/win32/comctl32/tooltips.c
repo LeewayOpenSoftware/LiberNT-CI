@@ -545,6 +545,16 @@ TOOLTIPS_Refresh (const TOOLTIPS_INFO *infoPtr, HDC hdc)
 
         if (hWndRgn && GetWindowRgn(infoPtr->hwndSelf, hWndRgn) != ERROR)
         {
+            RECT rcWnd, rcAll;
+            POINT ptOrg = {0, 0};
+
+            /* region is in window coordinates, the paint DC in client ones */
+            GetWindowRect(infoPtr->hwndSelf, &rcWnd);
+            ClientToScreen(infoPtr->hwndSelf, &ptOrg);
+            OffsetRgn(hWndRgn, rcWnd.left - ptOrg.x, rcWnd.top - ptOrg.y);
+            /* pixels outside the region must never show the DC background (white): paint them in the outline colour */
+            GetClientRect(infoPtr->hwndSelf, &rcAll);
+            FillRect(hdc, &rcAll, hEdge);
             FillRgn(hdc, hWndRgn, hFill);
             FrameRgn(hdc, hWndRgn, hEdge, 1, 1);
         }
